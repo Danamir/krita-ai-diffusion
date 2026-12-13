@@ -1042,7 +1042,9 @@ class ComfyWorkflow:
 
     def upscale_image(self, upscale_model: Output, image: Output):
         self.sample_count += 4  # approx, actual number depends on model and image size
-        return self.add("ImageUpscaleWithModel", 1, upscale_model=upscale_model, image=image)
+        rgb, alpha = self.split_rgba(image)
+        rgb = self.add("ImageUpscaleWithModel", 1, upscale_model=upscale_model, image=rgb)
+        return self.join_rgba(rgb, alpha)
 
     def invert_image(self, image: Output):
         return self.add("ImageInvert", 1, image=image)
@@ -1071,23 +1073,28 @@ class ComfyWorkflow:
         return result
 
     def inpaint_image(self, model: Output, image: Output, mask: Output):
-        return self.add(
-            "INPAINT_InpaintWithModel", 1, inpaint_model=model, image=image, mask=mask, seed=834729
+        rgb, alpha = self.split_rgba(image)
+        rgb = self.add(
+            "INPAINT_InpaintWithModel", 1, inpaint_model=model, image=rgb, mask=mask, seed=834729
         )
+        return self.join_rgba(rgb, alpha)
 
     def color_match(
         self, target: Output, reference: Output, exclude_mask: Output | None = None, strength=1.0
     ):
         if strength <= 0.0:
             return target
-        return self.add(
+        rgb, alpha = self.split_rgba(target)
+        reference_rgb, _ = self.split_rgba(reference)
+        rgb = self.add(
             "INPAINT_ColorMatch",
             1,
-            target=target,
-            reference=reference,
+            target=rgb,
+            reference=reference_rgb,
             exclude_mask=exclude_mask,
             strength=strength,
         )
+        return self.join_rgba(rgb, alpha)
 
     def crop_mask(self, mask: Output, bounds: Bounds):
         return self.add(
@@ -1125,6 +1132,12 @@ class ComfyWorkflow:
     def mask_to_image(self, mask: Output):
         return self.add("MaskToImage", 1, mask=mask)
 
+    def split_rgba(self, image: Output):
+        return self.add("SplitImageWithAlpha", 2, image=image)
+
+    def join_rgba(self, image: Output, alpha: Output):
+        return self.add("JoinImageWithAlpha", 1, image=image, alpha=alpha)
+
     def batch_mask(self, batch: Output, mask: Output):
         image_batch = self.mask_to_image(batch)
         image = self.mask_to_image(mask)
@@ -1142,10 +1155,14 @@ class ComfyWorkflow:
         return self.add("ThresholdMask", 1, mask=mask, value=threshold)
 
     def fill_masked(self, image: Output, mask: Output, mode="neutral", falloff: int = 0):
-        return self.add("INPAINT_MaskedFill", 1, image=image, mask=mask, fill=mode, falloff=falloff)
+        rgb, alpha = self.split_rgba(image)
+        rgb = self.add("INPAINT_MaskedFill", 1, image=rgb, mask=mask, fill=mode, falloff=falloff)
+        return self.join_rgba(rgb, alpha)
 
     def blur_masked(self, image: Output, mask: Output, blur: int, falloff: int = 0):
-        return self.add("INPAINT_MaskedBlur", 1, image=image, mask=mask, blur=blur, falloff=falloff)
+        rgb, alpha = self.split_rgba(image)
+        rgb = self.add("INPAINT_MaskedBlur", 1, image=rgb, mask=mask, blur=blur, falloff=falloff)
+        return self.join_rgba(rgb, alpha)
 
     def expand_mask(self, mask: Output, grow: int, blur: int, kernel="gaussian"):
         return self.add("INPAINT_ExpandMask", 1, mask=mask, grow=grow, blur=blur, blur_type=kernel)
