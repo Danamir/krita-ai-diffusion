@@ -24,6 +24,7 @@ from .model.properties import deserialize, serialize
 from .model.region import Region, RootRegion
 from .settings import settings
 from .style import Style, Styles
+from .text import pattern_lora
 from .util import client_logger as log
 from .util import encode_json
 
@@ -426,10 +427,14 @@ def _read_image_text(filename: str) -> dict[str, str]:
     """Text chunks of an image, keyed by keyword ('parameters', 'prompt', ...).
 
     PNGs are parsed directly: QImageReader collapses newlines in text chunks, which would
-    flatten a multi-line prompt into a single paragraph. Other formats fall back to Qt.
+    flatten a multi-line prompt into a single paragraph. WebPs are parsed directly for the
+    EXIF tags written by ComfyUI, which Qt doesn't expose. Other formats fall back to Qt.
     """
     if filename.lower().endswith(".png"):
         if text := Image.read_png_text(filename):
+            return text
+    elif filename.lower().endswith(".webp"):
+        if text := Image.read_webp_text(filename):
             return text
     reader = QImageReader(filename)
     return {key: reader.text(key) for key in reader.textKeys()}
@@ -438,37 +443,227 @@ def _read_image_text(filename: str) -> dict[str, str]:
 def import_prompt_from_file(model: DocumentModel):
     exts = (".png", ".jpg", ".jpeg", ".webp")
     filename = model.document.filename
-    if model.regions.positive == "" and model.regions.negative == "" and filename.endswith(exts):
+    if model.regions.positive == "" and model.regions.negative == "" and filename.lower().endswith(exts):
         try:
-            image_text = _read_image_text(filename)
-            # A1111
-            if text := image_text.get("parameters"):
-                if "Negative prompt:" in text:
-                    positive, negative = text.split("Negative prompt:", 1)
-                    model.regions.positive = positive.strip()
-                    model.regions.negative = negative.split("Steps:", 1)[0].strip()
-            # ComfyUI
-            elif text := image_text.get("prompt"):
-                prompt: dict[str, dict] = json.loads(text)
-                for node in prompt.values():
-                    if node["class_type"] in _comfy_sampler_types:
-                        inputs = node["inputs"]
-                        model.regions.positive = _find_text_prompt(prompt, inputs["positive"][0])
-                        model.regions.negative = _find_text_prompt(prompt, inputs["negative"][0])
-
+            positive, negative = _extract_prompts(_read_image_text(filename))
+            model.regions.positive = positive
+            model.regions.negative = negative
         except Exception as e:
-            log.warning(f"Failed to read PNG metadata from {filename}: {e}")
+            log.warning(f"Failed to read PNG metadata from {filename}: {type(e).__name__} {e}")
+
+
+def _extract_prompts(image_text: dict[str, str]) -> tuple[str, str]:
+    """Positive and negative prompts found in the text metadata of an A1111 or ComfyUI image."""
+    positive, negative = "", ""
+
+    # A1111
+    if text := image_text.get("parameters"):
+        if "Negative prompt:" in text:
+            positive, negative = text.split("Negative prompt:", 1)
+            negative = negative.split("Steps:", 1)[0]
+
+    # ComfyUI
+    elif text := image_text.get("prompt"):
+        prompt: dict[str, dict] = json.loads(text)
+        for node in prompt.values():
+            if node.get("class_type") in _comfy_sampler_types:
+                inputs = node.get("inputs", {})
+                if isinstance(inputs.get("guider"), list):
+                    # SamplerCustomAdvanced: conditionings on the guider (CFGGuider, BasicGuider)
+                    guider_inputs = prompt.get(inputs["guider"][0], {}).get("inputs", {})
+                    inputs = {
+                        "positive": guider_inputs.get("positive", guider_inputs.get("conditioning")),
+                        "negative": guider_inputs.get("negative"),
+                    }
+                if isinstance(inputs.get("positive"), list):
+                    positive = _find_text_prompt_custom(prompt, *inputs["positive"][:2])
+                if isinstance(inputs.get("negative"), list):
+                    negative = _find_text_prompt_custom(prompt, *inputs["negative"][:2])
+
+        if not positive.strip():
+            # try detection from clip text encode, ie. for regional workflows
+            positive = ""
+            for node in prompt.values():
+                inputs = node.get("inputs", {})
+                if node.get("class_type") == "CLIPTextEncode":
+                    text_input = inputs.get("text")
+                elif node.get("class_type") == "CLIPTextEncodeSDXL":
+                    text_input = inputs.get("text_g")
+                else:
+                    continue
+                if isinstance(text_input, list):  # only linked texts, literal ones are mostly negatives
+                    positive += _find_text_prompt_custom(prompt, *text_input[:2], extended=True)
+
+            if "\n" in positive:
+                positive = "\n".join(dict.fromkeys(positive.split("\n")))
+
+        # Append the LoRAs applied to the model, unless already in the prompt
+        tagged = {match[1].lower() for match in pattern_lora.finditer(positive)}
+        tags = [tag for name, tag in _find_lora_tags(prompt) if name.lower() not in tagged]
+        if tags:
+            positive = "\n".join([positive.strip(), *tags])
+
+    # ComfyUI fallback (older workflows)
+    elif text := image_text.get("workflow"):
+        workflow: dict = json.loads(text)
+        for node in workflow.get("nodes", []):
+            if node.get("type") in _comfy_prompt_text_nodes:
+                # ImpactWildcardProcessor: populated text in second position, CLIPTextEncode: text in first
+                widgets_values = node.get("widgets_values", [])[:2]
+                values = [v for v in widgets_values if isinstance(v, str) and v.strip()]
+                if values:
+                    positive = values[-1]
+                    break
+
+        if not positive:
+            # Text typed in a string primitive linked to a prompt node
+            linked = _linked_to_prompt_nodes(workflow)
+            for node in workflow.get("nodes", []):
+                values = node.get("widgets_values", [])
+                if node.get("type") in _comfy_primitive_string_nodes and node.get("id") in linked:
+                    if values and isinstance(values[0], str) and values[0].strip():
+                        positive = values[0]
+                        break
+
+    return positive.strip(), negative.strip()
 
 
 _comfy_sampler_types = ["KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"]
+# Generated texts are not stored in the image, zeroed out conditionings have no text
+_comfy_ignore_nodes = ["LLMPromptGenerator", "LLMSampler", "TextGenerate", "ConditioningZeroOut"]
+_comfy_prompt_text_nodes = ["CLIPTextEncode", "ImpactWildcardProcessor"]
+# Core string primitives, possibly linked to the text input of the prompt nodes
+_comfy_primitive_string_nodes = ["PrimitiveStringMultiline", "PrimitiveString"]
+_comfy_text_links = ["conditioning", "positive", "text", "string", "prompt"]  # Followed first by the fallback
+_comfy_model_links = ["model", "guider"]  # Followed from a sampler up to the model loader
 
 
-def _find_text_prompt(workflow: dict[str, dict], node_key: str):
-    if node := workflow.get(node_key):
-        if node["class_type"] == "CLIPTextEncode":
-            text = node.get("inputs", {}).get("text", "")
-            return text if isinstance(text, str) else ""
-        for input in node.get("inputs", {}).values():
-            if isinstance(input, list):
-                return _find_text_prompt(workflow, input[0])
+def _linked_to_prompt_nodes(workflow: dict) -> set:
+    """Ids of the UI workflow nodes having an output linked to a prompt text node."""
+    nodes = workflow.get("nodes", [])
+    prompt_ids = {node.get("id") for node in nodes if node.get("type") in _comfy_prompt_text_nodes}
+    linked = set()
+    for link in workflow.get("links", []):
+        # Links are [id, origin_id, origin_slot, target_id, target_slot, type] lists, or dicts
+        if isinstance(link, list) and len(link) >= 4:
+            origin, target = link[1], link[3]
+        elif isinstance(link, dict):
+            origin, target = link.get("origin_id"), link.get("target_id")
+        else:
+            continue
+        if target in prompt_ids:
+            linked.add(origin)
+    return linked
+
+
+def _find_lora_tags(prompt: dict[str, dict]) -> list[tuple[str, str]]:
+    """LoRAs applied to the diffusion model, as (name, `<lora:name:strength>` tag) in application order.
+
+    Follows the model chain from the samplers up to the loader, ignoring the unused branches.
+    The name is normalized like the remote LoRA files: forward slashes, without extension.
+    """
+    found: list[tuple[str, Any]] = []
+    visited = set()
+
+    def follow(node_key: str):
+        if node_key in visited or node_key not in prompt:
+            return
+        visited.add(node_key)
+        inputs = prompt[node_key].get("inputs", {})
+
+        node_loras = []
+        if isinstance(inputs.get("lora_name"), str):  # LoraLoader, LoraLoaderModelOnly
+            node_loras.append((inputs["lora_name"], inputs.get("strength_model")))
+        for value in inputs.values():  # rgthree Power Lora Loader entries
+            if isinstance(value, dict) and value.get("on") and isinstance(value.get("lora"), str):
+                node_loras.append((value["lora"], value.get("strength")))
+        found.extend(reversed(node_loras))  # Whole list reversed below, from the loader to the sampler
+
+        for key in _comfy_model_links:
+            if isinstance(inputs.get(key), list):
+                follow(inputs[key][0])
+
+    for node_key, node in prompt.items():
+        if node.get("class_type") in _comfy_sampler_types:
+            follow(node_key)
+
+    tags: dict[str, str] = {}
+    for file, strength in reversed(found):
+        if file == "None":
+            continue
+        name = file.replace("\\", "/")
+        name = name[: name.rfind(".")] if "." in name else name
+        if name not in tags:
+            linked = not isinstance(strength, (int, float)) or isinstance(strength, bool)
+            tags[name] = f"<lora:{name}>" if linked else f"<lora:{name}:{strength:g}>"
+    return list(tags.items())
+
+
+def _find_text_prompt_custom(
+    workflow: dict[str, dict], node_key: str, output: int = 0, extended=False
+) -> str:
+    """Follow the inputs of a ComfyUI prompt node until finding the text typed by the user.
+
+    The output index selects the positive or negative text of nodes having both.
+    """
+    node = workflow.get(node_key)
+    if not node:
+        return ""
+
+    class_type = node.get("class_type", "")
+    inputs = node.get("inputs", {})
+
+    def follow(link: list) -> str:  # Link to another node: [node_key, output_index]
+        return _find_text_prompt_custom(workflow, link[0], *link[1:2], extended=extended)
+
+    def resolve(value) -> str:
+        if isinstance(value, list):
+            return follow(value)
+        return value if isinstance(value, str) else ""
+
+    def combine() -> str:
+        return "".join(follow(i) + "\n" for i in inputs.values() if isinstance(i, list))
+
+    def resolve_bool(value) -> bool | None:
+        if isinstance(value, list):  # Linked boolean, ie. PrimitiveBoolean
+            value = workflow.get(value[0], {}).get("inputs", {}).get("value")
+        return value if isinstance(value, bool) else None
+
+    def branch(condition, if_true, if_false) -> str:
+        """Follow the branch selected by the condition, or both when it can not be evaluated."""
+        if (selected := resolve_bool(condition)) is not None:
+            return resolve(if_true if selected else if_false)
+        texts = (resolve(if_true), resolve(if_false))
+        return "\n".join(dict.fromkeys(text for text in texts if text.strip()))
+
+    if "CLIPTextEncode" in class_type:
+        if text := inputs.get("text", "") or inputs.get("text_g", ""):
+            return resolve(text)
+    elif class_type == "ImpactWildcardProcessor":
+        if text := inputs.get("populated_text", ""):
+            return resolve(text)
+    elif class_type == "Concat Text _O" or (class_type == "SeargePromptCombiner" and extended):
+        return combine()
+    elif class_type == "Text _O":
+        return resolve(inputs.get("text", ""))
+    elif class_type == "SDXLPromptStylerAdvanced":
+        # Outputs: positive G, L and combined text (0-2), then negative G, L and combined (3-5)
+        if output >= 3:
+            return resolve(inputs.get("text_negative", ""))
+        return resolve(inputs.get("text_positive_g") or inputs.get("text_positive_l", ""))
+    elif class_type.startswith("SDXLPromptStyler"):
+        return resolve(inputs.get("text_negative" if output == 1 else "text_positive", ""))
+    elif class_type in _comfy_primitive_string_nodes:
+        return resolve(inputs.get("value", ""))
+    elif class_type == "ImpactConditionalBranch":
+        return branch(inputs.get("cond"), inputs.get("tt_value", ""), inputs.get("ff_value", ""))
+    elif "on_true" in inputs and "on_false" in inputs:  # ComfySwitchNode and similar switches
+        return branch(inputs.get("switch", inputs.get("boolean")), inputs["on_true"], inputs["on_false"])
+    elif class_type in _comfy_ignore_nodes:
+        return ""
+
+    # Fallback: follow a text or conditioning input, or else the first linked input
+    for value in [inputs[key] for key in _comfy_text_links if key in inputs] + list(inputs.values()):
+        if isinstance(value, list):
+            return follow(value)
     return ""
