@@ -387,6 +387,7 @@ class ClientFeatures:
     max_upload_size: int = 0
     max_control_layers: int = 1000
     gguf: bool = False
+    wildcards: bool = False  # Impact Pack wildcard files (`__name__`)
 
 
 class Client(ABC):
@@ -421,6 +422,9 @@ class Client(ABC):
         return
 
     async def translate(self, text: str, lang: str) -> str:
+        return text
+
+    async def populate_wildcards(self, text: str, seed: int) -> str:
         return text
 
     async def disconnect(self):

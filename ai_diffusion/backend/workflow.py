@@ -1584,7 +1584,9 @@ def prepare_prompts(
     files: FileLibrary | None = None,
     is_live=False,
     apply_seed_override=True,
+    wildcards: dict[str, str] | None = None,
 ):
+    """`wildcards` maps prompt texts to their version with wildcard files already expanded."""
     cond = copy(cond)
     files = files or FileLibrary.instance()
 
@@ -1599,10 +1601,13 @@ def prepare_prompts(
     ref_layers = ref_layers or {}
     layer_replace = _layer_replace.get(arch, "")
 
+    wildcards = wildcards or {}
+    region_prompts = [region.positive for region in cond.regions]
     cond.style = style.style_prompt
-    cond.positive = strip_prompt_comments(cond.positive)
+    cond.positive = strip_prompt_comments(wildcards.get(cond.positive, cond.positive))
     cond.positive, overrides = extract_sampling_overrides(cond.positive)
     for region in cond.regions:
+        region.positive = wildcards.get(region.positive, region.positive)
         region.positive, region_overrides = extract_sampling_overrides(region.positive)
         overrides = region_overrides | overrides  # root prompt wins
     cond.sampling_override = overrides
@@ -1628,7 +1633,7 @@ def prepare_prompts(
     if math.isclose(cfg, 1.0):
         cond.negative = ""  # CFG 1 does not use negative prompt
     else:
-        cond.negative = strip_prompt_comments(cond.negative)
+        cond.negative = strip_prompt_comments(wildcards.get(cond.negative, cond.negative))
         cond.negative = eval_wildcards(cond.negative, seed)
         if cond.negative != meta["negative_prompt"]:
             meta["negative_prompt_eval"] = cond.negative
@@ -1639,10 +1644,12 @@ def prepare_prompts(
     for idx, region in enumerate(cond.regions):
         assert region.mask or idx == 0, "Only the first/bottom region can be without a mask"
         region_meta: dict[str, Any] = {"prompt": region.positive}
+        if region_prompts[idx] in wildcards:  # expanded wildcard files
+            region_meta = {"prompt": region_prompts[idx], "prompt_eval": region.positive}
 
         region.positive = strip_prompt_comments(region.positive)
         region.positive = eval_wildcards(region.positive, seed)
-        if region.positive != region_meta["prompt"]:
+        if region.positive != region_meta.get("prompt_eval", region_meta["prompt"]):
             region_meta["prompt_eval"] = region.positive
         region.positive, region.loras = extract_loras(region.positive, files.loras)
         region.loras = [l for l in region.loras if l not in extra_loras]

@@ -382,29 +382,55 @@ class DocumentModel(QObject, ObservableProperties):
         if kind is JobKind.diffusion and "seeds" in override:
             seeds = override["seeds"]  # seed list from prompt replaces the job count
 
+        prompt_loras: list[LoraInput] | None = None
         for i, seed in enumerate(seeds):
             params.seed = seed
             if i > 0:
                 input = replace(input, sampling=replace(sampling, seed=seed))
-                if original_cond:  # re-evaluate wildcards in prompts after the seed change
-                    next_prompt = workflow.prepare_prompts(
-                        original_cond,
-                        self.active_style,
-                        seed,
-                        self.arch,
-                        params.inpaint_mode,
-                        params.ref_layers,
-                        loras=self.loras,
-                        apply_seed_override=False,  # seed is already derived from the override
-                    )
-                    input.conditioning = next_prompt.conditioning
-                    params.metadata = params.metadata | next_prompt.metadata
-                    params.set_name(params.metadata.get("prompt_eval", params.name))
+            wildcards = await self._populate_wildcards(original_cond, seed)
+            if original_cond and (i > 0 or wildcards):
+                # re-evaluate wildcards in prompts after the seed change
+                if prompt_loras is None:  # LoRAs from the prompt of the initial preparation
+                    prompt_loras = self._prepare_job_prompts(original_cond, sampling.seed, params).loras
+                next_prompt = self._prepare_job_prompts(original_cond, seed, params, wildcards)
+                input.conditioning = next_prompt.conditioning
+                if input.models and next_prompt.loras != prompt_loras:
+                    # LoRA tags may come from wildcards: replace the ones from the previous prompt
+                    kept = [l for l in input.models.loras if l not in prompt_loras]
+                    loras = unique(kept + next_prompt.loras, key=lambda l: l.name)
+                    input = replace(input, models=replace(input.models, loras=loras))
+                    params.metadata["loras"] = [{"name": l.name, "weight": l.strength} for l in loras]
+                    prompt_loras = next_prompt.loras
+                params.metadata = params.metadata | next_prompt.metadata
+                params.set_name(params.metadata.get("prompt_eval", params.name))
             job = self.jobs.add(kind, copy(params))
             await self._enqueue_job(job, input, front=QueueMode.front in queue_mode)
 
         if self.workspace is not Workspace.custom:
             self._track_style_usage(self.active_style)
+
+    async def _populate_wildcards(self, cond: ConditioningInput | None, seed: int):
+        """Prompt texts with wildcard files (`__name__`) expanded by the server."""
+        client = self._connection.client_if_connected
+        if cond is None or client is None or not client.features.wildcards:
+            return {}
+        texts = [cond.positive, cond.negative] + [r.positive for r in cond.regions]
+        return {t: await client.populate_wildcards(t, seed) for t in dict.fromkeys(texts) if "__" in t}
+
+    def _prepare_job_prompts(
+        self, cond: ConditioningInput, seed: int, params: JobParams, wildcards: dict | None = None
+    ):
+        return workflow.prepare_prompts(
+            cond,
+            self.active_style,
+            seed,
+            self.arch,
+            params.inpaint_mode,
+            params.ref_layers,
+            loras=self.loras,
+            apply_seed_override=False,  # seed is already derived from the override
+            wildcards=wildcards,
+        )
 
     async def _enqueue_job(self, job: Job, input: WorkflowInput, front: bool = False):
         if not self.jobs.any_executing():

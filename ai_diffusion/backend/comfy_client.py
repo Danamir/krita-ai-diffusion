@@ -190,6 +190,7 @@ class ComfyClient(Client):
             translation=True,
             languages=await _list_languages(self),
             gguf="UnetLoaderGGUF" in nodes,
+            wildcards="ImpactWildcardProcessor" in nodes,
         )
 
         # Check for required and optional model resources
@@ -562,6 +563,18 @@ class ComfyClient(Client):
             return await self._get(f"api/etn/translate/{lang}/{text}")
         except NetworkError as e:
             log.error(f"Could not translate text: {e!s}")
+            return text
+
+    async def populate_wildcards(self, text: str, seed: int):
+        """Expands Impact Pack wildcards (`__name__` files, `{a|b}` options) on the server."""
+        if not self.features.wildcards or "__" not in text:
+            return text
+        try:
+            result = await self._post("impact/wildcards", {"text": text, "seed": seed})
+            populated = result.get("text") if isinstance(result, dict) else None
+            return populated if isinstance(populated, str) else text
+        except NetworkError as e:
+            log.error(f"Could not populate wildcards: {e!s}")
             return text
 
     async def _subscribe_workflows(self):
