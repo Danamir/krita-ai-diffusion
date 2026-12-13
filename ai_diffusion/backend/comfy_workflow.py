@@ -506,6 +506,24 @@ class ComfyWorkflow:
     def model_sampling_sd3(self, model: Output, shift=3.0):
         return self.add("ModelSamplingSD3", 1, model=model, shift=shift)
 
+    def skip_layer_guidance(
+        self,
+        model: Output,
+        single_layers: str,
+        double_layers: str = "",
+        start_percent=0.0,
+        end_percent=1.0,
+    ):
+        return self.add(
+            "SkipLayerGuidanceDiTSimple",
+            1,
+            model=model,
+            double_layers=double_layers,
+            single_layers=single_layers,
+            start_percent=start_percent,
+            end_percent=end_percent,
+        )
+
     def model_sampling_aura_flow(self, model: Output, shift=3.0, sampling="flow"):
         return self.add("ModelSamplingAuraFlow", 1, model=model, shift=shift, sampling=sampling)
 
@@ -524,6 +542,9 @@ class ComfyWorkflow:
         if model_name.endswith(".gguf"):
             return self.add_cached("UnetLoaderGGUF", 1, unet_name=model_name)
         return self.add_cached("UNETLoader", 1, unet_name=model_name, weight_dtype="default")
+
+    def load_moss_clip(self, clip_name: str):
+        return self.add_cached("MOSSImageCLIPLoader", 1, clip_name=clip_name, device="default")
 
     def load_clip(self, clip_name: str, type: str):
         node = "CLIPLoader"
