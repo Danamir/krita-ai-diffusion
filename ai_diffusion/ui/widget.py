@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from itertools import chain
+from pathlib import Path
 from typing import Any, ClassVar
 
 from krita import DoubleSliderSpinBox, Krita, SliderSpinBox
@@ -47,6 +48,7 @@ from PyQt6.QtWidgets import (
 
 from ..backend.client import filter_supported_styles, resolve_arch
 from ..backend.workflow import apply_strength, snap_to_percent
+from ..files import FileSource
 from ..localization import translate as _
 from ..model.connection import ConnectionState
 from ..model.jobs import JobKind, JobState
@@ -68,6 +70,7 @@ from ..text import (
     char16_index_to_str_index,
     char16_len,
     edit_attention,
+    lora_name_triggers,
     pattern_comment,
     pattern_layer,
     pattern_lora,
@@ -445,12 +448,21 @@ class TextPromptWidget(QPlainTextEdit):
             assert isinstance(e, QKeyEvent)
             if e.matches(QKeySequence.StandardKey.DeleteStartOfWord):
                 e.accept()
+            elif self._is_lora_cycle_key(e) and self._lora_at_cursor():
+                e.accept()
+            elif self._lora_triggers_key(e) and self._lora_at_cursor():
+                e.accept()
         return super().event(e)
 
     def keyPressEvent(self, e: QKeyEvent | None):
         assert e is not None
         if self._completer.is_active and e.key() in PromptAutoComplete.action_keys:
             e.ignore()
+            return
+
+        if self._is_lora_cycle_key(e) and self.handle_lora_cycle(e.key() == Qt.Key.Key_Down):
+            return
+        if (source := self._lora_triggers_key(e)) and self.handle_lora_triggers(source):
             return
 
         self.handle_weight_adjustment(e)
@@ -594,6 +606,103 @@ class TextPromptWidget(QPlainTextEdit):
             cursor.setPosition(min(start_c16 + char16_len(text_after_edit), char16_len(text)))
             cursor.setPosition(min(start_c16, char16_len(text)), QTextCursor.MoveMode.KeepAnchor)
             self.setTextCursor(cursor)
+
+    @staticmethod
+    def _is_lora_cycle_key(event: QKeyEvent):
+        return (
+            event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+            and event.modifiers() == Qt.KeyboardModifier.AltModifier
+        )
+
+    @staticmethod
+    def _lora_triggers_key(event: QKeyEvent):
+        """Ctrl + Shift + Space: trigger words from the filename, Ctrl + Alt + Space: from metadata."""
+        if event.key() != Qt.Key.Key_Space:
+            return None
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        if event.modifiers() == ctrl | Qt.KeyboardModifier.ShiftModifier:
+            return "filename"
+        if event.modifiers() == ctrl | Qt.KeyboardModifier.AltModifier:
+            return "metadata"
+        return None
+
+    @staticmethod
+    def _lora_file(name: str):
+        name = name.strip().lower()
+        files = [f for f in root.files.loras if f.source is not FileSource.unavailable]
+        return next(
+            (f for f in files if f.display_name.lower() == name),
+            next((f for f in files if Path(f.id).stem.lower() == name), None),
+        )
+
+    def _lora_at_cursor(self):
+        text = self.toPlainText()
+        pos = char16_index_to_str_index(text, self.textCursor().position())
+        for match in pattern_lora.finditer(text):
+            if match.start() <= pos <= match.end():
+                return match
+        return None
+
+    def handle_lora_triggers(self, source: str):
+        """Adds the trigger words of the LoRA tag at the cursor, read from its filename
+        (text in parenthesis, or else the whole filename) or from its metadata (user defined
+        or collected from Civitai)."""
+        match = self._lora_at_cursor()
+        if match is None:
+            return False
+        if source == "metadata":
+            file = self._lora_file(match[1])
+            triggers = file.meta("lora_triggers", "").strip() if file else ""
+        else:  # text in parenthesis, or else the filename itself
+            name = match[1].strip()
+            filename = Path(name.replace("\\", "/").rsplit("/", 1)[-1])
+            filename = filename.stem if filename.suffix == ".safetensors" else str(filename)
+            triggers = lora_name_triggers(name) or filename
+        if triggers:
+            text = self.toPlainText()
+            rest_of_line = text[match.end() :].split("\n", 1)[0].strip()
+            # same line as the tag, a single # comments out the LoRA and its trigger words
+            fill = " " + triggers + ("," if rest_of_line and rest_of_line[0] != "," else "")
+            text = text[: match.end()] + fill + text[match.end() :]
+            self.setPlainText(text)
+            cursor = self.textCursor()
+            cursor.setPosition(str_index_to_char16_index(text, match.end() + len(fill)))
+            self.setTextCursor(cursor)
+        return True
+
+    def handle_lora_cycle(self, forward: bool):
+        """Handles Alt + (arrow key up / arrow key down) to switch to the previous/next LoRA."""
+        match = self._lora_at_cursor()
+        if match is None:
+            return False
+        files = sorted(
+            (f for f in root.files.loras if f.source is not FileSource.unavailable),
+            key=lambda f: f.display_name.lower(),
+        )
+        if not files:
+            return True
+
+        current = match[1].strip().lower()
+        names = [f.display_name.lower() for f in files]
+        stems = [Path(f.id).stem.lower() for f in files]
+        if current in names or current in stems:
+            found = names.index(current) if current in names else stems.index(current)
+            index = found + (1 if forward else -1)
+        else:  # unknown name, insert by alphabetical position
+            index = sum(1 for n in names if n < current) - (0 if forward else 1)
+        name = files[index % len(files)].display_name
+
+        text = self.toPlainText()
+        text = text[: match.start(1)] + name + text[match.end(1) :]
+        end = match.end() + len(name) - len(match[1])
+        self.setPlainText(text)
+        cursor = self.textCursor()
+        cursor.setPosition(str_index_to_char16_index(text, end))
+        cursor.setPosition(
+            str_index_to_char16_index(text, match.start()), QTextCursor.MoveMode.KeepAnchor
+        )
+        self.setTextCursor(cursor)
+        return True
 
 
 class StrengthWidget(DoubleSliderSpinBox):

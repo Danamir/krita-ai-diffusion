@@ -13,6 +13,7 @@ from ai_diffusion.text import (
     extract_layers,
     extract_loras,
     extract_sampling_overrides,
+    lora_name_triggers,
     merge_prompt,
     replace_layers,
     select_on_cursor_pos,
@@ -445,3 +446,12 @@ def test_extract_sampling_overrides(prompt, expected_prompt, expected):
     result, overrides = extract_sampling_overrides(prompt)
     assert result == expected_prompt
     assert overrides == expected
+
+
+def test_lora_name_triggers():
+    assert lora_name_triggers("Artist (drawing, in the style of __)") == (
+        "drawing, in the style of Artist"
+    )
+    assert lora_name_triggers("sdxl/style/Pixel Art (pixel art , retro)") == "pixel art, retro"
+    assert lora_name_triggers("sdxl\\Neon (__ lights) (glow)") == "Neon lights, glow"
+    assert lora_name_triggers("sdxl/detail_tweaker") == ""

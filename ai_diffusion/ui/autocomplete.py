@@ -4,10 +4,19 @@ from enum import Enum
 from typing import ClassVar, cast
 
 from PyQt6.QtCore import QAbstractProxyModel, QRect, QSize, QStringListModel, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPalette, QPen, QTextCursor
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPalette,
+    QPen,
+    QStandardItem,
+    QStandardItemModel,
+    QTextCursor,
+)
 from PyQt6.QtWidgets import QApplication, QCompleter, QPlainTextEdit, QStyle, QStyledItemDelegate
 
-from ..files import FileFilter
+from ..files import File, FileCollection, FileFilter
 from ..model.root import root
 from ..settings import settings
 from ..text import char16_index_to_str_index
@@ -150,9 +159,13 @@ class PromptAutoComplete:
         self._item_delegate = ensure(self._popup.itemDelegate())
         self._completion_prefix = ""
         self._completion_suffix = ""
+        self._lora_mode = False
 
         self._lora_model = FileFilter(root.files.loras)
         self._lora_model.available_only = True
+        # Snapshot of the matching LoRAs shown in the popup. LoRA information is collected in the
+        # background, the live model would reset the popup selection on every file update.
+        self._lora_list = QStandardItemModel()
 
         self._reload_tag_model()
         settings.changed.connect(self._reload_tag_model)
@@ -208,20 +221,49 @@ class PromptAutoComplete:
             pos -= 1
         return text[pos:start]
 
-    def check_completion(self):
-        prefix = self._current_text()
-        name = prefix.removeprefix("<lora:")
-        lora_mode = len(prefix) > len(name)
-        layer_mode = False
-        if not lora_mode:
-            name = prefix.removeprefix("<layer:")
-            layer_mode = len(prefix) > len(name)
+    def _lora_query(self) -> str | None:
+        """Text between an unclosed `<lora:` on the current line and the cursor."""
+        text = self._widget.toPlainText()
+        pos = cursor_position(text, self._widget.textCursor())
+        line = text[text.rfind("\n", 0, pos) + 1 : pos]
+        start = line.rfind("<lora:")
+        if start == -1 or ">" in line[start:]:
+            return None
+        return line[start + len("<lora:") :]
 
-        if lora_mode:
-            self._completer.setModel(self._lora_model)
-            self._completion_prefix = name
+    def _update_lora_list(self, query: str):
+        self._lora_model.search_words = query.replace("*", " ").replace("\\", "/").split()
+        self._lora_list.clear()
+        for i in range(self._lora_model.rowCount()):
+            file: File = self._lora_model.data(self._lora_model.index(i, 0), FileCollection.file_role)
+            item = QStandardItem(file.display_name)
+            item.setToolTip(file.id)
+            item.setEditable(False)
+            self._lora_list.appendRow(item)
+        return self._lora_list.rowCount() > 0
+
+    def check_completion(self):
+        lora_query = self._lora_query()
+        self._lora_mode = lora_query is not None
+        self._completer.setCompletionMode(
+            QCompleter.CompletionMode.UnfilteredPopupCompletion
+            if self._lora_mode
+            else QCompleter.CompletionMode.PopupCompletion
+        )
+
+        prefix = self._current_text()
+        name = prefix.removeprefix("<layer:")
+        layer_mode = len(prefix) > len(name)
+
+        if lora_query is not None:
+            if not self._update_lora_list(lora_query):
+                self._popup.hide()
+                return
+            self._completer.setModel(self._lora_list)
+            self._completion_prefix = lora_query
             self._completion_suffix = ">"
             self._popup.setItemDelegate(self._item_delegate)
+            name = ""
         elif layer_mode:
             layers = root.active_model.document.layers
             layer_model = QStringListModel([layer.name for layer in layers.images])
@@ -248,13 +290,9 @@ class PromptAutoComplete:
         self._completer.complete(rect)
 
     def _insert_completion(self, completion):
-        triggers = ""
         prefix = self._current_text()
-        if prefix.startswith("<lora:"):
-            if file := root.files.loras.find(f"{completion}.safetensors"):
-                triggers = " " + file.meta("lora_triggers", "")
-        elif prefix.startswith("<layer:"):
-            pass
+        if self._lora_mode or prefix.startswith("<layer:"):
+            pass  # LoRA trigger words are added on demand, see TextPromptWidget
         else:  # tag completion
             # escape () in tags so they won't be interpreted as prompt weights
             completion = completion.replace("(", "\\(").replace(")", "\\)")
@@ -263,7 +301,7 @@ class PromptAutoComplete:
         pos = cursor_position(text, initial_cursor)
         start_pos = pos - len(self._completion_prefix)  # pos in python string
         start_cursor_pos = initial_cursor.position() - len(self._completion_prefix)  # pos in utf-16
-        fill = completion + self._completion_suffix + triggers
+        fill = completion + self._completion_suffix
         text = text[:start_pos] + fill + text[pos:]
         self._widget.setPlainText(text)
         cursor = self._widget.textCursor()
