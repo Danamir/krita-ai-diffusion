@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from enum import Enum
 from math import pi, sin
 from textwrap import wrap as wrap_text
@@ -196,6 +197,32 @@ def discard_all_results(model: DocumentModel, parent: QWidget, keep_marked=False
     return False
 
 
+def _is_evaluated(key: str):  # prompt_eval, prompt_final, negative_prompt_eval, ...
+    return key == "loras" or key.endswith(("_eval", "_final"))
+
+
+def _raw_params(params: JobParams):
+    meta = {k: v for k, v in params.metadata.items() if not _is_evaluated(k)}
+    if regions := meta.get("regions"):
+        meta["regions"] = [{k: v for k, v in r.items() if not _is_evaluated(k)} for r in regions]
+    return replace(params, name="", metadata=meta)
+
+
+def same_history_group(a: JobParams | None, b: JobParams | None):
+    """Images are grouped by job parameters, ignoring the seed, and with the "raw" setting also
+    the evaluated prompt (wildcards) and the LoRAs it selects."""
+    if a is None or b is None or not settings.history_group_raw:
+        return JobParams.equal_ignore_seed(a, b)
+    return JobParams.equal_ignore_seed(_raw_params(a), _raw_params(b))
+
+
+def history_group_title(params: JobParams):
+    name = params.name
+    if settings.history_group_raw and params.prompt:
+        name = " ".join(params.prompt.splitlines())
+    return name if name != "" else _("<no prompt>")
+
+
 class HistoryWidget(QListWidget):
     item_activated = pyqtSignal(QListWidgetItem)
 
@@ -247,6 +274,7 @@ class HistoryWidget(QListWidget):
         self.itemClicked.connect(self.handle_preview_click)
         self.itemDoubleClicked.connect(self.item_activated)
         self.itemSelectionChanged.connect(self.select_item)
+        settings.changed.connect(self._on_settings_changed)
 
         self._top_bar = QWidget(self)
         self._top_bar.setObjectName("historyTopBar")
@@ -330,7 +358,7 @@ class HistoryWidget(QListWidget):
         if self._sort_descending:
             scroll_to_edge = scrollbar and scrollbar.value() >= scrollbar.maximum() - 4
             prev_job = self._job_at_edge(top=False)
-            if prev_job is None or not JobParams.equal_ignore_seed(prev_job.params, job.params):
+            if prev_job is None or not same_history_group(prev_job.params, job.params):
                 self.addItem(self._make_header(job))
             for item in self._make_job_items(job, indices):
                 self.addItem(item)
@@ -340,7 +368,7 @@ class HistoryWidget(QListWidget):
             scroll_to_edge = scrollbar and scrollbar.value() <= 4
             next_job = self._job_at_edge(top=True)
             items = self._make_job_items(job, indices)
-            if next_job is None or not JobParams.equal_ignore_seed(job.params, next_job.params):
+            if next_job is None or not same_history_group(job.params, next_job.params):
                 items.insert(0, self._make_header(job))
                 for item in reversed(items):
                     self.insertItem(0, item)
@@ -355,7 +383,7 @@ class HistoryWidget(QListWidget):
         self._sync_headers()
 
     def _make_header(self, job: Job):
-        prompt = job.params.name if job.params.name != "" else "<no prompt>"
+        prompt = history_group_title(job.params)
         strength = job.params.metadata.get("strength", 1.0)
         strength = f"{strength * 100:.0f}% - " if not is_one(strength) else ""
 
@@ -492,6 +520,10 @@ class HistoryWidget(QListWidget):
     def is_finished(self, job: Job):
         return job.kind in [JobKind.diffusion, JobKind.animation] and job.state is JobState.finished
 
+    def _on_settings_changed(self, name: str, value: object):
+        if name == "history_group_raw":
+            self.rebuild()
+
     def rebuild(self):
         self._rebuild()
         if self._sort_descending:
@@ -509,7 +541,7 @@ class HistoryWidget(QListWidget):
                 indices = self._visible_indices(job)
                 if not indices:
                     continue
-                if not JobParams.equal_ignore_seed(last_params, job.params):
+                if not same_history_group(last_params, job.params):
                     self.addItem(self._make_header(job))
                     last_params = job.params
                 for index in indices:
@@ -574,19 +606,19 @@ class HistoryWidget(QListWidget):
                 self.takeItem(i)
                 continue
             if self._is_header(item):
-                if prev_params is not None and JobParams.equal_ignore_seed(prev_params, job.params):
+                if prev_params is not None and same_history_group(prev_params, job.params):
                     self.takeItem(i)
                     continue
                 i += 1
                 continue
-            if prev_params is None or not JobParams.equal_ignore_seed(prev_params, job.params):
+            if prev_params is None or not same_history_group(prev_params, job.params):
                 prev_item = self.item(i - 1) if i > 0 else None
                 prev_job = self._job_for_item(prev_item) if prev_item is not None else None
                 if not (
                     prev_item is not None
                     and self._is_header(prev_item)
                     and prev_job is not None
-                    and JobParams.equal_ignore_seed(prev_job.params, job.params)
+                    and same_history_group(prev_job.params, job.params)
                 ):
                     self.insertItem(i, self._make_header(job))
                     i += 1

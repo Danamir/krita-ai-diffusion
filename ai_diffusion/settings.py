@@ -376,6 +376,13 @@ class Settings(QObject):
         "Apply Region Behavior (Live)", ApplyRegionBehavior.replace
     )
 
+    history_group_raw: bool
+    _history_group_raw = Setting(
+        _("Group Image History"),
+        True,
+        _("Group images in the history by the prompt as typed, or as evaluated (wildcards)"),
+    )
+
     show_builtin_styles: bool
     _show_builtin_styles = Setting(_("Show pre-installed styles"), True)
 

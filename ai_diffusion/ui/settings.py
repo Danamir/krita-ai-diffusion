@@ -758,6 +758,10 @@ class InterfaceSettings(SettingsTab):
             _("Show"), special_value_text=""
         )
         self._preview_reel_enabled.toggled.connect(self.write)
+        self.add(
+            "history_group_raw",
+            SwitchSetting(S._history_group_raw, (_("Raw prompt"), _("Evaluated prompt")), self),
+        )
         self.add("new_seed_after_apply", SwitchSetting(S._new_seed_after_apply, parent=self))
         self.add("save_image_format", ComboBoxSetting(S._save_image_format, parent=self))
         self.add("save_image_metadata", SwitchSetting(S._save_image_metadata, parent=self))
