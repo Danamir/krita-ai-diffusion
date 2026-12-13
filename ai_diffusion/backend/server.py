@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import shutil
+import sys
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -123,7 +124,6 @@ class Server:
 
         gpu_backends = [
             ServerBackend.cuda,
-            ServerBackend.directml,
             ServerBackend.xpu,
             ServerBackend.rocm,
         ]
@@ -176,8 +176,6 @@ class Server:
     async def _install(self, cb: InternalCB):
         self.state = ServerState.installing
         cb("Installing", f"Installation started in {self.path}")
-        if self.backend is ServerBackend.directml:
-            raise RuntimeError("DirectML is obsolete and can no longer be installed.")
 
         network = QNetworkAccessManager()
         self._cache_dir = self.path / ".cache"
@@ -428,7 +426,6 @@ class Server:
 
             # Clean up temporary directory
             safe_remove_dir(upgrade_dir)
-            info(message=f"Finished upgrade to {resources.version}")
         except Exception as e:
             log.error(f"Error during upgrade: {e!s}")
             raise RuntimeError(
@@ -437,6 +434,10 @@ class Server:
                 + _("Some models remain in")
                 + f" {upgrade_comfy_dir}"
             )
+
+        required_models = [m.id.string for m in resources.required_models if m.arch is Arch.all]
+        await self.download(required_models, callback)
+        info(message=f"Finished upgrade to {resources.version}")
 
     async def start(self, port: int | None = None):
         last_line = ""
@@ -451,8 +452,6 @@ class Server:
             env = {}
             if self.backend is ServerBackend.cpu:
                 args.append("--cpu")
-            elif self.backend is ServerBackend.directml:
-                args.append("--directml")
             if settings.server_arguments:
                 args += settings.server_arguments.split(" ")
             if port is not None:
@@ -850,15 +849,17 @@ def remove_subdir(path: Path, *, origin: Path):
     assert path.is_dir() and path.is_relative_to(origin)
     errors = []
 
-    def handle_error(func, path, excinfo):
-        type, value, _traceback = excinfo
-        if type is FileNotFoundError:
+    def handle_error(func, path, error: BaseException):
+        if isinstance(error, FileNotFoundError):
             return
-        log.warning(f"Failed to remove {path}: [{type}] {value}")
-        errors.append(value)
+        log.warning(f"Failed to remove {path}: [{type(error)}] {error}")
+        errors.append(error)
 
     for i in range(3):
-        shutil.rmtree(path, onerror=handle_error)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=handle_error)
+        else:
+            shutil.rmtree(path, onerror=lambda func, path, exc: handle_error(func, path, exc[1]))
         if len(errors) == 0:
             return
         elif i == 2:

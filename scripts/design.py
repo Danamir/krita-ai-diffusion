@@ -2,15 +2,23 @@
 
 Left side: a control pane to modify mock Krita state and trigger events.
 Right side: the actual plugin UI, running as it would inside Krita, reacting to the mock state and events.
+
+Supports scripted UI testing (see uitest.py): wait for application state, simulate
+clicks/typing, and render the ImageDiffusionWidget to an image file, e.g.
+
+    python scripts/design.py --wait connected --script my_test.py --screenshot shot.png --exit
 """
 
 import argparse
 import random
 import sys
+import threading
+import traceback
 from collections.abc import Generator
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
-from PyQt6.QtCore import QByteArray, Qt, QTimer
+from PyQt6.QtCore import QByteArray, QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -20,6 +28,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -32,13 +41,22 @@ sys.path.insert(0, str(root_dir))
 sys.path.insert(0, str(root_dir / "tests" / "mock"))
 
 
-import krita
+import uitest
+
+if TYPE_CHECKING:
+    from krita import Canvas as KritaCanvas
+
+    from tests.mock import krita
+else:
+    import krita
 
 from ai_diffusion import eventloop
+from ai_diffusion.model.connection import ConnectionState
 from ai_diffusion.model.root import root
 from ai_diffusion.settings import settings
 from ai_diffusion.ui.diffusion import ImageDiffusionWidget
 from ai_diffusion.ui.settings import SettingsDialog
+from tests.mock.client import FakeClient
 
 _PREVIEW_SIZE = 512
 
@@ -140,18 +158,18 @@ class LayerListWidget(QGroupBox):
     def refresh(self, doc: "krita.Document | None") -> None:
         if self._doc is not None:
             try:
-                self._doc.nodesChanged.disconnect(self._on_nodes_changed)  # type: ignore[attr-defined]
+                self._doc.nodesChanged.disconnect(self._on_nodes_changed)
             except RuntimeError:
                 pass
             try:
-                self._doc.activeNodeChanged.disconnect(self._on_active_node_changed)  # type: ignore[attr-defined]
+                self._doc.activeNodeChanged.disconnect(self._on_active_node_changed)
             except RuntimeError:
                 pass
         self._doc = doc
         self._add_btn.setEnabled(doc is not None)
         if doc is not None:
-            doc.nodesChanged.connect(self._on_nodes_changed)  # type: ignore[attr-defined]
-            doc.activeNodeChanged.connect(self._on_active_node_changed)  # type: ignore[attr-defined]
+            doc.nodesChanged.connect(self._on_nodes_changed)
+            doc.activeNodeChanged.connect(self._on_active_node_changed)
         self._rebuild_list()
 
     def _rebuild_list(self) -> None:
@@ -202,7 +220,7 @@ class LayerListWidget(QGroupBox):
         active = self._doc.activeNode()
         if active is not None and active.uniqueId() == node.uniqueId():
             # Second click on the active layer → deactivate
-            self._doc.setActiveNode(None)  # type: ignore[arg-type]
+            self._doc.setActiveNode(None)
             self._list.clearSelection()
         else:
             self._doc.setActiveNode(node)
@@ -234,10 +252,10 @@ class ImagePreviewWidget(QGroupBox):
         self._doc = doc
         self._active_node = doc.activeNode() if doc is not None else None
         if doc is not None:
-            doc.pixelDataChanged.connect(self._update_image)  # type: ignore[attr-defined]
-            doc.activeNodeChanged.connect(self._on_active_node_changed)  # type: ignore[attr-defined]
+            doc.pixelDataChanged.connect(self._update_image)
+            doc.activeNodeChanged.connect(self._on_active_node_changed)
         if self._active_node is not None:
-            self._active_node.pixelDataChanged.connect(self._update_image)  # type: ignore[attr-defined]
+            self._active_node.pixelDataChanged.connect(self._update_image)
         self._update_image()
 
     # ------------------------------------------------------------------
@@ -245,28 +263,28 @@ class ImagePreviewWidget(QGroupBox):
     def _disconnect_all(self) -> None:
         if self._doc is not None:
             try:
-                self._doc.pixelDataChanged.disconnect(self._update_image)  # type: ignore[attr-defined]
+                self._doc.pixelDataChanged.disconnect(self._update_image)
             except RuntimeError:
                 pass
             try:
-                self._doc.activeNodeChanged.disconnect(self._on_active_node_changed)  # type: ignore[attr-defined]
+                self._doc.activeNodeChanged.disconnect(self._on_active_node_changed)
             except RuntimeError:
                 pass
         if self._active_node is not None:
             try:
-                self._active_node.pixelDataChanged.disconnect(self._update_image)  # type: ignore[attr-defined]
+                self._active_node.pixelDataChanged.disconnect(self._update_image)
             except RuntimeError:
                 pass
 
     def _on_active_node_changed(self, node: "krita.Node | None") -> None:
         if self._active_node is not None:
             try:
-                self._active_node.pixelDataChanged.disconnect(self._update_image)  # type: ignore[attr-defined]
+                self._active_node.pixelDataChanged.disconnect(self._update_image)
             except RuntimeError:
                 pass
         self._active_node = node
         if node is not None:
-            node.pixelDataChanged.connect(self._update_image)  # type: ignore[attr-defined]
+            node.pixelDataChanged.connect(self._update_image)
         self._update_image()
 
     def _update_image(self) -> None:
@@ -396,8 +414,8 @@ class ControlPane(QWidget):
         k = krita.Krita.instance()
         k.openDocument(f"mock-document-{self._doc_counter}.kra")
         canvas = krita.Canvas()
-        canvas._view = krita.View()  # type: ignore[attr-defined]
-        self._dock.canvasChanged(canvas)
+        canvas._view = krita.View()
+        self._dock.canvasChanged(cast("KritaCanvas", canvas))
         self._refresh()
 
     def _close_document(self):
@@ -406,7 +424,7 @@ class ControlPane(QWidget):
         if doc is not None:
             doc.close()
         canvas = krita.Canvas()  # canvas with no view → no active document
-        self._dock.canvasChanged(canvas)
+        self._dock.canvasChanged(cast("KritaCanvas", canvas))
         self._refresh()
 
     def _modify_pixels(self):
@@ -450,6 +468,53 @@ def _iter_nodes(nodes: list, depth: int = 0) -> Generator:
         yield from _iter_nodes(node.childNodes(), depth + 1)
 
 
+def _discard(items: list, item) -> None:
+    try:
+        items.remove(item)
+    except ValueError:
+        pass
+
+
+class _ErrorHandler(QObject):
+    """Report unhandled exceptions: full traceback on stderr + non-fatal error popup.
+
+    Without this, an exception escaping a Qt slot would abort the app (PyQt6
+    calls qFatal for unhandled exceptions in virtual method / slot calls).
+    """
+
+    _error = pyqtSignal(str)
+
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self._app = app
+        self._popups: list[QMessageBox] = []
+        self._error.connect(self._show_popup)
+        self._previous_hook = sys.excepthook
+        sys.excepthook = self._handle
+
+    def _handle(self, exc_type, exc_value, exc_tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            self._previous_hook(exc_type, exc_value, exc_tb)
+            return
+        text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        print(text, file=sys.stderr)
+        if threading.current_thread() is threading.main_thread():
+            self._show_popup(text)
+        else:
+            self._error.emit(text)  # marshal to the main thread
+
+    def _show_popup(self, text: str):
+        box = QMessageBox(self._app.activeWindow())
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("Unhandled exception")
+        box.setText("An error occurred (see console for the full traceback):")
+        box.setDetailedText(text)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.destroyed.connect(lambda: _discard(self._popups, box))
+        self._popups.append(box)  # keep a reference so it isn't garbage collected
+        box.show()
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -457,11 +522,47 @@ def _iter_nodes(nodes: list, depth: int = 0) -> Generator:
 
 def main():
     parser = argparse.ArgumentParser(description="Krita AI Diffusion – design preview")
-    parser.add_argument("--exit", action="store_true")
+    parser.add_argument(
+        "--exit",
+        action="store_true",
+        help="Quit the application (after all automation steps have finished)",
+    )
     parser.add_argument("--no-connect", action="store_true")
+    parser.add_argument(
+        "--fake-client",
+        action="store_true",
+        help="Replace the production client with a fake client that returns dummy images",
+    )
+    parser.add_argument(
+        "--wait",
+        action="append",
+        choices=[s.name for s in ConnectionState],
+        metavar="STATE",
+        help="Wait for a connection state (e.g. connected) before continuing",
+    )
+    parser.add_argument(
+        "--script",
+        action="append",
+        type=Path,
+        metavar="FILE",
+        help="Run a Python script defining 'run(auto)' to drive the UI (see uitest.py)",
+    )
+    parser.add_argument(
+        "--screenshot",
+        type=Path,
+        metavar="FILE",
+        help="Render the ImageDiffusionWidget to this file after all other steps",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Timeout in seconds for --wait steps (default: 30)",
+    )
     args = parser.parse_args()
 
     app = QApplication(sys.argv)
+    _error_handler = _ErrorHandler(app)  # Keep the exception hook alive until the app exits.
 
     eventloop.setup()
     settings.load()
@@ -473,7 +574,9 @@ def main():
 
     k = krita.Krita.instance()
     k.action("ai_diffusion_settings").triggered.connect(settings_dialog.show)
-    if not args.no_connect:
+    if args.fake_client:
+        root.connection.connect(FakeClient())
+    elif not args.no_connect:
         eventloop.run(root.autostart(settings_dialog.connection.update_ui))
 
     container = QWidget()
@@ -484,7 +587,11 @@ def main():
     container.resize(1200, 1400)
     container.show()
 
-    if args.exit:
+    if uitest.has_steps(args):
+        uitest.start(app, dock, container, args)
+        if not args.exit:
+            print("[uitest] steps are running in the background; close the window to exit")
+    elif args.exit:
         QTimer.singleShot(0, app.quit)
     sys.exit(app.exec())
 

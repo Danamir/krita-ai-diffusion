@@ -1,12 +1,13 @@
-from PyQt6.QtCore import QEvent, QMetaObject, Qt, pyqtSignal
-from PyQt6.QtGui import QCursor, QEnterEvent
+from PyQt6.QtCore import QMetaObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QProgressBar,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -24,6 +25,7 @@ from .settings_widgets import WarningIcon
 from .switch import SwitchWidget
 from .theme import SignalBlocker, set_text_clipped
 from .widget import (
+    AdvancedSettingsWidget,
     ErrorBox,
     GenerateButton,
     QueueButton,
@@ -69,6 +71,7 @@ class FactorWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(value_layout)
         layout.addWidget(self.target_label, alignment=Qt.AlignmentFlag.AlignRight)
+        self.update_target_extent()
 
     @property
     def value(self):
@@ -96,18 +99,7 @@ class FactorWidget(QWidget):
 
     def update_target_extent(self):
         e = root.active_model.document.extent * self.value
-        if self.slider.isSliderDown() or self.rect().contains(self.mapFromGlobal(QCursor.pos())):
-            self.target_label.setText(_("Target size") + f": {e.width} x {e.height}")
-        else:
-            self.target_label.setText("")
-
-    def enterEvent(self, event: QEnterEvent | None):
-        self.update_target_extent()
-        super().enterEvent(event)
-
-    def leaveEvent(self, a0: QEvent | None):
-        self.update_target_extent()
-        super().leaveEvent(a0)
+        self.target_label.setText(_("Target size") + f": {e.width} x {e.height}")
 
 
 class UpscaleWidget(QWidget):
@@ -134,6 +126,34 @@ class UpscaleWidget(QWidget):
         self.factor_widget = FactorWidget(self)
         self.factor_widget.value_changed.connect(self._update_factor)
         layout.addWidget(self.factor_widget)
+
+        self.upscale_button = GenerateButton(JobKind.upscaling, self)
+        self.upscale_button.operation = _("Upscale")
+        self.upscale_button.activated.connect(self.upscale)
+        self.queue_button = QueueButton(self)
+        actions_layout = QHBoxLayout()
+        actions_layout.addWidget(self.upscale_button, 1)
+        actions_layout.addWidget(self.queue_button)
+        layout.addLayout(actions_layout)
+
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setMinimum(0)
+        self.progress_bar.setMaximum(100)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedHeight(6)
+        layout.addWidget(self.progress_bar)
+
+        self.error_box = ErrorBox(self)
+        layout.addWidget(self.error_box)
+
+        settings_area = QScrollArea(self)
+        settings_area.setWidgetResizable(True)
+        settings_area.setFrameShape(QFrame.Shape.NoFrame)
+        settings_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        settings_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        settings_content = QWidget(settings_area)
+        settings_layout = QVBoxLayout(settings_content)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
 
         self.refinement_checkbox = QGroupBox(_("Refine upscaled image"), self)
         self.refinement_checkbox.setCheckable(True)
@@ -184,31 +204,16 @@ class UpscaleWidget(QWidget):
         group_layout.addLayout(overlap_layout)
         group_layout.addLayout(prompt_layout)
         self.refinement_checkbox.setLayout(group_layout)
-        layout.addWidget(self.refinement_checkbox)
+        settings_layout.addWidget(self.refinement_checkbox)
 
-        self.upscale_button = GenerateButton(JobKind.upscaling, self)
-        self.upscale_button.operation = _("Upscale")
-        self.upscale_button.clicked.connect(self.upscale)
+        self.advanced_settings = AdvancedSettingsWidget(
+            supports_batch=False, show_seamless=False, parent=settings_content
+        )
+        settings_layout.addWidget(self.advanced_settings)
+        settings_layout.addStretch()
 
-        self.queue_button = QueueButton(supports_batch=False, parent=self)
-        self.queue_button.setFixedHeight(self.upscale_button.height() - 2)
-
-        actions_layout = QHBoxLayout()
-        actions_layout.addWidget(self.upscale_button)
-        actions_layout.addWidget(self.queue_button)
-        layout.addLayout(actions_layout)
-
-        self.progress_bar = QProgressBar(self)
-        self.progress_bar.setMinimum(0)
-        self.progress_bar.setMaximum(100)
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(6)
-        layout.addWidget(self.progress_bar)
-
-        self.error_box = ErrorBox(self)
-        layout.addWidget(self.error_box)
-
-        layout.addStretch()
+        settings_area.setWidget(settings_content)
+        layout.addWidget(settings_area, 1)
 
     @property
     def model(self):
@@ -224,7 +229,7 @@ class UpscaleWidget(QWidget):
                 bind_combo(model.upscale, "upscaler", self.model_select),
                 bind(model.upscale, "factor", self.factor_widget, "value"),
                 bind_toggle(model.upscale, "use_diffusion", self.refinement_checkbox),
-                bind(model, "style", self.style_select, "value"),
+                bind(model, "active_style", self.style_select, "value"),
                 bind(model.upscale, "strength", self.strength_slider, "value"),
                 bind(model.upscale, "unblur_strength", self.unblur_slider, "value"),
                 bind_combo(model.upscale, "tile_overlap_mode", self.overlap_custom_combo),
@@ -232,16 +237,21 @@ class UpscaleWidget(QWidget):
                 bind_toggle(model.upscale, "use_prompt", self.use_prompt_switch),
                 bind(model.upscale, "can_generate", self.upscale_button, "enabled", Bind.one_way),
                 bind(model, "error", self.error_box, "error", Bind.one_way),
+                model.upscale.target_extent_changed.connect(
+                    self.factor_widget.update_target_extent
+                ),
                 model.upscale.tile_overlap_mode_changed.connect(self._update_overlap),
                 model.upscale.use_prompt_changed.connect(self._update_prompt),
                 model.regions.modified.connect(self._update_prompt),
                 model.regions.added.connect(self._update_prompt),
                 model.regions.removed.connect(self._update_prompt),
                 model.progress_changed.connect(self.update_progress),
-                model.style_changed.connect(self._update_style),
+                model.active_style_changed.connect(self._update_style),
             ]
             self.upscale_button.model = model
             self.queue_button.model = model
+            self.advanced_settings.model = model
+            self.factor_widget.update_target_extent()
             self._update_prompt()
             self._update_style()
             self._update_overlap()
@@ -251,9 +261,12 @@ class UpscaleWidget(QWidget):
         if client := root.connection.client_if_connected:
             with SignalBlocker(self.model_select):
                 self.model_select.clear()
-                for file in sorted(client.models.upscalers, key=_upscaler_order):
-                    if file == UpscalerName.default.value:
-                        name = f"Default ({file.removesuffix('.pth')})"
+                default = client.models.default_upscaler
+                for file in sorted(
+                    client.models.upscalers, key=lambda f: (f != default, _upscaler_order(f))
+                ):
+                    if file == default:
+                        name = f"Default ({file.rsplit('.', 1)[0]})"
                         self.model_select.addItem(name, file)
                     elif file == UpscalerName.fast_4x.value:
                         name = f"Fast ({file.removesuffix('.safetensors')})"
@@ -264,8 +277,6 @@ class UpscaleWidget(QWidget):
                     elif file == UpscalerName.sharp.value:
                         name = f"Sharp ({file.removesuffix('.pth')})"
                         self.model_select.addItem(name, file)
-                    elif file in [UpscalerName.fast_2x.value, UpscalerName.fast_3x.value]:
-                        pass
                     else:
                         self.model_select.addItem(file, file)
                 selected = self.model_select.findData(self.model.upscale.upscaler)
@@ -332,7 +343,7 @@ class UpscaleWidget(QWidget):
 
 def _upscaler_order(filename: str):
     return {
-        UpscalerName.default.value: 0,
+        UpscalerName.fast_2x.value: 0,
         UpscalerName.fast_4x.value: 1,
         UpscalerName.quality.value: 2,
         UpscalerName.sharp.value: 3,

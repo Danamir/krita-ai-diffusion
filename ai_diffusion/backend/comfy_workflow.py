@@ -434,6 +434,14 @@ class ComfyWorkflow:
                 width=extent.width,
                 height=extent.height,
             )
+        elif scheduler == "qwen21_turbo":
+            # Distillation schedule fixed by the official Qwen Image 2.1 Turbo template.
+            # The sigma list defines the 8 steps; the steps argument is ignored.
+            return self.add(
+                "ManualSigmas",
+                output_count=1,
+                sigmas="1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0",
+            )
         else:
             return self.add(
                 "BasicScheduler",
@@ -590,16 +598,6 @@ class ComfyWorkflow:
             return self.add("EmptyFlux2LatentImage", 1, width=w, height=h, batch_size=batch_size)
         else:
             return self.add("EmptyLatentImage", 1, width=w, height=h, batch_size=batch_size)
-
-    def empty_latent_layers(self, extent: Extent, layer_count: int, batch_size=1):
-        w, h = extent.width, extent.height
-        l = 1 + layer_count * 4  # number of layers for Qwen-Image-Layered
-        return self.add(
-            "EmptyHunyuanLatentVideo", 1, width=w, height=h, length=l, batch_size=batch_size
-        )
-
-    def cut_latent_to_batch(self, latent: Output, dim: str = "t", slice: int = 1):
-        return self.add("LatentCutToBatch", 1, samples=latent, dim=dim, slice_size=slice)
 
     def clip_set_last_layer(self, clip: Output, clip_layer: int):
         return self.add("CLIPSetLastLayer", 1, clip=clip, stop_at_clip_layer=clip_layer)
@@ -1433,7 +1431,7 @@ class ComfyObjectInfo:
         return node.get("output_name", [])
 
 
-def _convert_ui_workflow(w: dict, node_inputs: ComfyObjectInfo):
+def _convert_ui_workflow(w: dict, node_inputs: ComfyObjectInfo) -> dict:
     version = w.get("version")
     nodes = w.get("nodes")
     links = w.get("links")

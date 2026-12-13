@@ -18,16 +18,37 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QVB
 
 from ..backend.client import Client
 from ..document import LayerType
-from ..image import Bounds
+from ..image import Bounds, Extent
 from ..localization import translate as _
+from ..model.control import ControlLayer
 from ..model.properties import Binding, bind
 from ..model.region import Region, RegionLink, RootRegion, translate_prompt
 from ..model.root import root
 from ..util import ensure
 from . import theme
-from .control import ControlListWidget
 from .settings import settings
-from .widget import TextPromptWidget
+from .widget import ElidedLabel, TextPromptWidget
+
+
+def _update_region_warning(label: QLabel, region: RootRegion | Region | None):
+    if isinstance(region, Region) and not region.is_supported:
+        label.setToolTip(
+            _(
+                "Selected model architecture '{arch}' does not support generating images with multiple regions.\n"
+                "Set the Target to 'Region' to generate a single region, or choose a different model."
+            ).format(arch=root.active_model.arch.value)
+        )
+        label.setVisible(True)
+    else:
+        label.setVisible(False)
+
+
+def _region_warning(parent: QWidget):
+    label = QLabel(parent)
+    size = parent.fontMetrics().height()
+    label.setPixmap(theme.icon("warning").pixmap(size, size))
+    label.setVisible(False)
+    return label
 
 
 class InactiveRegionWidget(QFrame):
@@ -35,12 +56,10 @@ class InactiveRegionWidget(QFrame):
 
     region: RootRegion | Region
 
-    _text: str
-
-    def __init__(self, region: RootRegion | Region, parent: QWidget):
+    def __init__(self, region: RootRegion | Region, controls: list[ControlLayer], parent: QWidget):
         super().__init__(parent)
         self.region = region
-        self._text = self.region.positive.replace("\n", " ")
+        text = region.positive.replace("\n", " ")
 
         self.setObjectName("InactiveRegionWidget")
         self.setFrameStyle(QFrame.Shape.StyledPanel)
@@ -48,36 +67,42 @@ class InactiveRegionWidget(QFrame):
 
         thumbnail = RegionThumbnailWidget(region, self)
 
-        self._prompt = QLabel(self)
+        no_text = text == ""
+        if no_text:
+            if isinstance(region, Region):
+                text = f"{region.name} - click to add regional text"
+            else:
+                text = _("Common text prompt - click to add content")
+
+        self._prompt = ElidedLabel(text, self)
         self._prompt.setCursor(Qt.CursorShape.IBeamCursor)
+        if no_text:
+            self._prompt.setStyleSheet(f"QLabel {{ font-style: italic; color: {theme.grey}; }}")
 
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 5, 0)
         layout.addWidget(thumbnail, alignment=Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self._prompt, 1)
+        self._region_warning = _region_warning(self)
+        layout.addWidget(self._region_warning)
         self.setLayout(layout)
+        if isinstance(region, Region):
+            region.root._model.active_style_changed.connect(self._update_region_warning)
+        self._update_region_warning()
 
         icon_size = int(1.2 * self.fontMetrics().height())
-        for c in region.control:
-            icon = theme.icon(f"control-{c.mode.name}")
+        for control in controls:
             label = QLabel(self)
-            label.setPixmap(icon.pixmap(icon_size, icon_size))
+            label.setPixmap(theme.icon(f"control-{control.mode.name}").pixmap(icon_size, icon_size))
+            label.setToolTip(f"{control.mode.text}: {control.layer.name}")
             layout.addWidget(label)
 
-        if self._text == "":
-            self._prompt.setStyleSheet(f"QLabel {{ font-style: italic; color: {theme.grey}; }}")
-            if isinstance(region, Region):
-                self._text = f"{region.name} - click to add regional text"
-            else:
-                self._text = _("Common text prompt - click to add content")
+    def _update_region_warning(self):
+        _update_region_warning(self._region_warning, self.region)
 
     def mousePressEvent(self, a0: QMouseEvent | None) -> None:
         self.activated.emit(self.region)
         return super().mousePressEvent(a0)
-
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
-        theme.set_text_clipped(self._prompt, self._text)
-        return super().resizeEvent(a0)
 
 
 class PromptHeader(Enum):
@@ -106,8 +131,10 @@ class ActiveRegionWidget(QFrame):
         self.setStyleSheet(self._style_base)
 
         self._header_icon = RegionThumbnailWidget(self._region, self)
-        self._header_label = QLabel(self)
+        self._header_label = ElidedLabel(parent=self)
         self._header_label.setStyleSheet(f"font-style: italic; color: {theme.grey};")
+
+        self._region_warning = _region_warning(self)
 
         self._link_button = QToolButton(self)
         self._link_button.setIcon(theme.icon("link"))
@@ -124,6 +151,7 @@ class ActiveRegionWidget(QFrame):
         header_layout.addWidget(self._header_icon)
         header_layout.addSpacing(5)
         header_layout.addWidget(self._header_label, 1)
+        header_layout.addWidget(self._region_warning)
         header_layout.addWidget(self._link_button)
         header_layout.addWidget(self._remove_button)
 
@@ -245,7 +273,12 @@ class ActiveRegionWidget(QFrame):
             self._root.active_layer_changed.connect(self._update_links),
             self._new_region_button.clicked.connect(self._root.create_region_layer),
             self._root._model.translation_enabled_changed.connect(self._update_language),
+            self._root._model.edit_mode_changed.connect(self._update_prompt_widgets),
+            self._root._model.workspace_changed.connect(self._update_prompt_widgets),
+            self._root._model.active_style_changed.connect(self._update_region_warning),
+            self._root._model.mask_source_changed.connect(self._update_region_warning),
         ]
+        self._update_region_warning()
         self._update_header()
         self._update_links()
         self._update_language()
@@ -255,6 +288,14 @@ class ActiveRegionWidget(QFrame):
         self._remove_button.setVisible(not is_root_region)
         self.positive.setVisible(region is not None)
         self._no_region.setVisible(region is None)
+
+    def _update_region_warning(self):
+        _update_region_warning(self._region_warning, self.region)
+
+    def set_focus_color(self, color: str):
+        self._style_focus = f"QFrame#ActiveRegionWidget {{ background-color: {theme.base}; border: 1px solid {color}; }}"
+        if self.positive.has_focus or self.negative.has_focus:
+            self.setStyleSheet(self._style_focus)
 
     def focus(self):
         if not (self.positive.has_focus or self.negative.has_focus):
@@ -281,9 +322,7 @@ class ActiveRegionWidget(QFrame):
             self._header_label.setText(_("Text prompt common to all regions"))
             self._header_icon.set_region(self._region)
         elif isinstance(self._region, Region):
-            theme.set_text_clipped(
-                self._header_label, f"{self._region.name} - " + _("Regional text prompt")
-            )
+            self._header_label.setText(f"{self._region.name} - " + _("Regional text prompt"))
             active_layer = self._root.layers.active
             link_enabled = False
             if self._region.is_linked(active_layer, RegionLink.direct):
@@ -410,6 +449,7 @@ class ActiveRegionWidget(QFrame):
             self._language_button.setToolTip(text)
 
     def _update_prompt_widgets(self):
+        self.positive.is_edit_mode = self._root._model.is_edit_prompt
         if not self.is_slim:
             self.positive.line_count = settings.prompt_line_count
         elif isinstance(self._region, Region):
@@ -470,7 +510,7 @@ class ActiveRegionWidget(QFrame):
                 settings.prompt_line_count = new_line_count
             self._update_prompt_widgets()
 
-    def resizeEvent(self, a0):
+    def resizeEvent(self, a0: QResizeEvent | None):
         super().resizeEvent(a0)
         self._layout_language_button()
 
@@ -496,7 +536,6 @@ class RegionPromptWidget(QWidget):
         self._prompt.positive.activated.connect(self.activated)
         self._prompt.negative.activated.connect(self.activated)
 
-        self._control = ControlListWidget(self._regions.active_or_root.control, parent=self)
         self._regions_above = QVBoxLayout()
         self._regions_below = QVBoxLayout()
 
@@ -506,11 +545,9 @@ class RegionPromptWidget(QWidget):
         layout.addLayout(self._regions_above)
         layout.addWidget(self._prompt)
         layout.addLayout(self._regions_below)
-        layout.addSpacing(4)
-        layout.addWidget(self._control)
         self.setLayout(layout)
 
-        self._update_active()
+        self._setup_bindings()
 
     @property
     def regions(self):
@@ -526,10 +563,14 @@ class RegionPromptWidget(QWidget):
     def _setup_bindings(self):
         Binding.disconnect_all(self._bindings)
         regions = self._regions
+        controls = regions._model.control
         self._bindings = [
             regions.active_changed.connect(self._setup_region_bindings),
             regions.added.connect(self._show_inactive_regions),
             regions.removed.connect(self._show_inactive_regions),
+            controls.added.connect(self._show_inactive_regions),
+            controls.removed.connect(self._show_inactive_regions),
+            controls.changed.connect(self._show_inactive_regions),
         ]
         self._update_active()
 
@@ -539,11 +580,13 @@ class RegionPromptWidget(QWidget):
     def _setup_region_bindings(self, region: RootRegion | Region | None):
         region = region or self._regions
         self._prompt.region = region
-        self._control.model = region.control
         self._show_inactive_regions()
 
     def _add_inactive_region(self, region: RootRegion | Region, layout: QVBoxLayout):
-        widget = InactiveRegionWidget(region, self)
+        controls = (
+            self._regions._model.control.for_region(region) if isinstance(region, Region) else []
+        )
+        widget = InactiveRegionWidget(region, controls, self)
         widget.activated.connect(self._activate_region)
         self._inactive_regions.append(widget)
         layout.addWidget(widget)
@@ -552,6 +595,9 @@ class RegionPromptWidget(QWidget):
         active = self._regions.active_or_root
 
         for widget in self._inactive_regions:
+            self._regions_above.removeWidget(widget)
+            self._regions_below.removeWidget(widget)
+            widget.hide()
             widget.deleteLater()
         self._inactive_regions.clear()
 
@@ -565,6 +611,9 @@ class RegionPromptWidget(QWidget):
         if not isinstance(active, RootRegion):
             self._add_inactive_region(self._regions, self._regions_below)
 
+    def set_focus_color(self, color: str):
+        self._prompt.set_focus_color(color)
+
     def _activate_region(self, region: RootRegion | Region):
         self._regions.active = region
         self._prompt.focus()
@@ -573,9 +622,23 @@ class RegionPromptWidget(QWidget):
 class RegionThumbnailWidget(QLabel):
     def __init__(self, region: RootRegion | Region, parent: QWidget):
         super().__init__(parent)
+        self._preview = QFrame(self, Qt.WindowType.ToolTip)
+        self._preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._preview.setFrameShape(QFrame.Shape.StyledPanel)
+        self._preview_name = QLabel(self._preview)
+        self._preview_name.setTextFormat(Qt.TextFormat.PlainText)
+        self._preview_name.setWordWrap(True)
+        self._preview_image = QLabel(self._preview)
+        self._preview_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self._preview)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.addWidget(self._preview_name)
+        layout.addWidget(self._preview_image)
         self.set_region(region)
 
     def set_region(self, region: RootRegion | Region):
+        self._region = region
+        self._preview.hide()
         font_height = self.fontMetrics().height()
         icon_size = int(1.5 * font_height + 6)
         if isinstance(region, Region):
@@ -613,3 +676,39 @@ class RegionThumbnailWidget(QLabel):
             painter.end()
             icon_image = QPixmap.fromImage(image)
         self.setPixmap(icon_image)
+
+    def _show_preview(self):
+        if not isinstance(self._region, Region) or not (layer := self._region.first_layer):
+            return False
+        size = layer.bounds.extent.at_least(1).scale_keep_aspect(Extent(320, 320)).at_least(1)
+        image = layer.thumbnail(size)
+        if image.isNull():
+            return False
+        pixmap = QPixmap.fromImage(image).scaled(
+            320, 320, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
+        width = max(192, pixmap.width())
+        height = max(192, pixmap.height())
+        self._preview_name.setFixedWidth(width)
+        self._preview_name.setText(layer.name)
+        self._preview_image.setFixedSize(width, height)
+        self._preview_image.setPixmap(pixmap)
+        self._preview.adjustSize()
+        pos = self.mapToGlobal(self.rect().bottomLeft()) + QPoint(0, 4)
+        if screen := self.screen():
+            available = screen.availableGeometry()
+            pos.setX(max(available.left(), min(pos.x(), available.right() - self._preview.width())))
+            pos.setY(
+                max(available.top(), min(pos.y(), available.bottom() - self._preview.height()))
+            )
+        self._preview.move(pos)
+        self._preview.show()
+        return True
+
+    def event(self, e: QEvent | None):
+        if e is not None:
+            if e.type() == QEvent.Type.ToolTip and self._show_preview():
+                return True
+            if e.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+                self._preview.hide()
+        return super().event(e)

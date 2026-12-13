@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import json
 from collections.abc import Iterable
 from copy import copy
@@ -91,12 +92,6 @@ class StyleSettings:
         _("Preferred Resolution"), 0, _("Image resolution the checkpoint was trained on")
     )
 
-    linked_edit_style = Setting(
-        _("Linked Edit Style"),
-        "",
-        _("Select an alternative style to use for for instruction-based editing"),
-    )
-
     sampler = Setting(_("Sampler"), "Default - DPM++ 2M", _("The sampling strategy and scheduler"))
 
     sampler_steps = Setting(
@@ -131,7 +126,6 @@ class Style(QObject):
     rescale_cfg: float = StyleSettings.rescale_cfg.default
     self_attention_guidance: bool = StyleSettings.self_attention_guidance.default
     preferred_resolution: int = StyleSettings.preferred_resolution.default
-    linked_edit_style: str = StyleSettings.linked_edit_style.default
     sampler: str = StyleSettings.sampler.default
     sampler_steps: int = StyleSettings.sampler_steps.default
     cfg_scale: float = StyleSettings.cfg_scale.default
@@ -228,11 +222,11 @@ class Style(QObject):
             self_attention_guidance=self.self_attention_guidance,
         )
 
-    def get_steps(self, is_live: bool) -> tuple[int, int]:
+    def get_steps(self, is_live: bool):
         sampler_name = self.live_sampler if is_live else self.sampler
         preset = SamplerPresets.instance()[sampler_name]
         max_steps = self.live_sampler_steps if is_live else self.sampler_steps
-        max_steps = max_steps or preset.steps
+        max_steps = preset.steps if preset.fixed_step_count else max_steps or preset.steps
         min_steps = min(preset.minimum_steps, max_steps)
         return min_steps, max_steps
 
@@ -258,7 +252,7 @@ class Styles(QObject):
     changed = pyqtSignal()
     name_changed = pyqtSignal()
 
-    _list: list[Style]
+    _list: builtins.list[Style]
 
     @classmethod
     def list(cls):
@@ -277,6 +271,10 @@ class Styles(QObject):
     @property
     def default(self):
         return self[0]
+
+    @property
+    def default_edit(self):
+        return self.find("built-in/edit-flux2.json") or self.default
 
     def create(self, filename="style.json", checkpoint: str = "", copy_from: Style | None = None):
         filename = Path(filename).name
@@ -355,6 +353,7 @@ class SamplerPreset(NamedTuple):
     lora: str | None = None
     minimum_steps: int = 4
     hidden: bool = False
+    fixed_step_count: bool = False
 
 
 class SamplerPresets:

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Generate an HTML visualization of inpaint benchmark results.
+Generate an HTML visualization of inpaint or upscale benchmark results.
 
 Usage:
     python benchmark_html.py tests/benchmark/20260122-1124 [tests/benchmark/20260122-1200] [...]
 
-This script creates a visual comparison of inpaint benchmark runs by generating
-an HTML page with side-by-side comparisons of input images and benchmark results.
+Benchmark directories with run.json use the upscale viewer, including fidelity
+metrics and synchronized 1:1 crops. Other directories use the inpaint viewer.
 """
 
 import argparse
@@ -15,8 +15,31 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Any, TypedDict
 
 from PIL import Image
+
+if __package__:
+    from .benchmark_report import generate_upscale_html
+else:
+    from benchmark_report import generate_upscale_html
+
+
+class BenchmarkResult(TypedDict):
+    path: Path
+    arch: str
+    prompt: str
+    seed: int
+    filename: str
+    meta: dict[str, Any]
+
+
+class BenchmarkColumn(TypedDict):
+    idx: int
+    dir: Path
+    bench_name: str
+    arch: str
+    results: dict[str, list[BenchmarkResult]]
 
 
 def load_input_image(image_name: str, images_dir: Path) -> tuple[Image.Image, Image.Image] | None:
@@ -95,9 +118,9 @@ def save_image_as_webp(image: Image.Image, output_dir: Path, filename: str) -> s
     return output_path.name
 
 
-def parse_benchmark_results(benchmark_dir: Path) -> dict:
+def parse_benchmark_results(benchmark_dir: Path) -> dict[str, list[BenchmarkResult]]:
     """Parse all benchmark result images in a directory using meta.json."""
-    results = defaultdict(list)
+    results: dict[str, list[BenchmarkResult]] = defaultdict(list)
 
     # Load meta.json
     meta_path = benchmark_dir / "meta.json"
@@ -149,6 +172,11 @@ def generate_html(
     benchmark_dirs: list[Path], output_path: Path | None = None, images_dir: Path | None = None
 ) -> str:
     """Generate HTML page for benchmark visualization."""
+    upscale_runs = [(folder / "run.json").exists() for folder in benchmark_dirs]
+    if any(upscale_runs):
+        if not all(upscale_runs):
+            raise ValueError("Cannot mix upscale and inpaint benchmark directories")
+        return generate_upscale_html(benchmark_dirs, output_path)
     if images_dir is None:
         images_dir = Path(__file__).parent.parent / "tests" / "images" / "inpaint"
 
@@ -160,14 +188,14 @@ def generate_html(
     output_images_dir.mkdir(parents=True, exist_ok=True)
 
     # Parse all benchmark results and organize by (benchmark, arch) columns
-    all_columns = []
-    column_map = {}  # Maps column_idx to column info
+    all_columns: list[BenchmarkColumn] = []
+    column_map: dict[int, BenchmarkColumn] = {}  # Maps column_idx to column info
 
     for bench_dir in benchmark_dirs:
         results = parse_benchmark_results(bench_dir)
 
         # Group results by architecture
-        results_by_arch = {}
+        results_by_arch: dict[str, dict[str, list[BenchmarkResult]]] = {}
         for image_name, image_results in results.items():
             for result in image_results:
                 arch = result["arch"]
@@ -180,7 +208,7 @@ def generate_html(
         # Create a column for each architecture
         for arch in sorted(results_by_arch.keys()):
             col_idx = len(all_columns)
-            column_info = {
+            column_info: BenchmarkColumn = {
                 "idx": col_idx,
                 "dir": bench_dir,
                 "bench_name": bench_dir.name,
@@ -677,7 +705,7 @@ def generate_html(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate HTML visualization of inpaint benchmark results",
+        description="Generate HTML visualization of inpaint or upscale benchmark results",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Example usage:

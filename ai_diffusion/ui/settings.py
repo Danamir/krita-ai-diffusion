@@ -750,6 +750,14 @@ class InterfaceSettings(SettingsTab):
             "apply_region_behavior_live",
             ComboBoxSetting(S._apply_region_behavior_live, parent=self),
         )
+        preview_reel_size = SpinBoxSetting(
+            S._preview_reel_size, self, 48, 128, step=8, suffix=" px"
+        )
+        self.add("preview_reel_size", preview_reel_size)
+        self._preview_reel_enabled = preview_reel_size.add_checkbox(
+            _("Show"), special_value_text=""
+        )
+        self._preview_reel_enabled.toggled.connect(self.write)
         self.add("new_seed_after_apply", SwitchSetting(S._new_seed_after_apply, parent=self))
         self.add("save_image_format", ComboBoxSetting(S._save_image_format, parent=self))
         self.add("save_image_metadata", SwitchSetting(S._save_image_metadata, parent=self))
@@ -769,6 +777,12 @@ class InterfaceSettings(SettingsTab):
     def read(self):
         super().read()
         self._update_image_format_widgets()
+
+    def _read(self):
+        self._preview_reel_enabled.setChecked(settings.preview_reel_enabled)
+
+    def _write(self):
+        settings.preview_reel_enabled = self._preview_reel_enabled.isChecked()
 
     def _tag_files(self) -> list[str]:
         plugin_tags_path = util.plugin_dir / "tags"
@@ -1001,6 +1015,12 @@ class AboutSettings(SettingsTab):
         self._update_button.setMinimumWidth(font_height * 6)
         self._update_button.clicked.connect(self._run_update)
 
+        civitai_header = QLabel("Civitai", self)
+        civitai_header.setFont(large)
+        self._civitai_checkbox = QCheckBox(_("Collect model information from civitai.com"), self)
+        self._civitai_checkbox.setChecked(settings.civitai_collection)
+        self._civitai_checkbox.stateChanged.connect(self.write)
+
         sys_header = QLabel(_("System Information"), self)
         sys_header.setFont(large)
         sys_desc = QLabel(_("Please attach this information when reporting issues!"), self)
@@ -1040,6 +1060,9 @@ class AboutSettings(SettingsTab):
         update_layout.addWidget(self._update_button)
         update_layout.addStretch()
         self._layout.addLayout(update_layout)
+        self._layout.addSpacing(20)
+        self._layout.addWidget(civitai_header)
+        self._layout.addWidget(self._civitai_checkbox)
         self._layout.addSpacing(20)
         self._layout.addWidget(sys_header)
         self._layout.addWidget(sys_desc)
@@ -1104,9 +1127,11 @@ class AboutSettings(SettingsTab):
 
     def _read(self):
         self._update_checkbox.setChecked(settings.auto_update)
+        self._civitai_checkbox.setChecked(settings.civitai_collection)
 
     def _write(self):
         settings.auto_update = self._update_checkbox.isChecked()
+        settings.civitai_collection = self._civitai_checkbox.isChecked()
 
     def _collect_diagnostics(self):
         diagnostics = collect_diagnostics()

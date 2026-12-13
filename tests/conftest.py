@@ -12,7 +12,9 @@ from typing import Any
 import aiohttp
 import psutil
 import pytest
-from PyQt6.QtCore import QCoreApplication
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtWidgets import QApplication
 
 sys.path.append(str(Path(__file__).parent.parent))
 from ai_diffusion import eventloop, util
@@ -25,7 +27,7 @@ from .config import result_dir
 # imported (collected).  Several modules create QTimers at import time
 # (e.g. PoseLayers in document.py), and Qt requires QCoreApplication to exist
 # before any timer can be started.
-_qt_app = QCoreApplication.instance() or QCoreApplication([])
+_qt_app = QApplication.instance() or QApplication([])
 eventloop.setup()
 
 root_dir = Path(__file__).parent.parent
@@ -36,6 +38,8 @@ def pytest_addoption(parser):
     parser.addoption("--cloud", action="store_true")
     parser.addoption("--ci", action="store_true")
     parser.addoption("--benchmark", action="store_true")
+    parser.addoption("--upscale-manifest", default="scripts/upscale_benchmark.json")
+    parser.addoption("--upscale-resume", help="Continue an interrupted upscale benchmark folder")
 
 
 def pytest_collection_modifyitems(session, config, items: list[pytest.Item]):
@@ -99,7 +103,7 @@ def _qtapp_fixture():
 def reset_krita_state():
     from krita import Krita
 
-    Krita._instance = None  # type: ignore[assignment]
+    Krita._instance = None  # ty: ignore[missing-attribute]  mock singleton
     KritaDocument._instances.clear()
 
 
@@ -299,7 +303,7 @@ class CloudService:
 
     def worker_secret(self):
         if not self._worker_secret:
-            from service.pod.lib.environment import Config  # type: ignore
+            from service.pod.lib.environment import Config
 
             self._worker_secret = Config.from_env().secrets.interstice_worker_secret
             assert self._worker_secret, "Worker secret not set"

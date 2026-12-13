@@ -1,5 +1,8 @@
 name: Lint, Typecheck and Test
-on: [pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
   check:
@@ -18,9 +21,7 @@ jobs:
       - name: Dependencies
         run: pip install -r requirements.txt          
       - name: Typecheck
-        uses: jakebailey/pyright-action@v1
-        with:
-          pylance-version: latest-release
+        run: ty check --output-format github
       - name: Format
         if: ${{ !cancelled() }}
         run: ruff format --diff
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-14, windows-2022]
+        os: [ubuntu-22.04, macos-26, windows-2022]
     runs-on: ${{ matrix.os }}
     env:
       QT_QPA_PLATFORM: offscreen

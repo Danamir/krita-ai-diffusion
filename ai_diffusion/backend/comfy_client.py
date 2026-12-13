@@ -10,6 +10,7 @@ from enum import Enum
 from itertools import product
 from time import time
 from typing import Any
+from urllib.parse import urlencode
 
 from .. import platform_tools, util
 from ..files import FileFormat
@@ -226,13 +227,6 @@ class ComfyClient(Client):
 
         loras = nodes.options("LoraLoader", "lora_name")
         available_resources.update(_find_loras(loras))
-
-        # Workarounds for DirectML
-        if self.device_info.type == "privateuseone":
-            # OmniSR causes a crash
-            for n in [2, 3, 4]:
-                id = resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_x(n))
-                available_resources[id] = models.default_upscaler
 
     async def discover_models(self, refresh: bool):
         if refresh:
@@ -600,6 +594,11 @@ class ComfyClient(Client):
             dynamic_caching=settings.dynamic_caching,
         )
 
+    async def lora_hash(self, filename: str) -> str | None:
+        query = urlencode({"filename": filename})
+        info = await self._get(f"api/etn/model_info/loras?{query}", timeout=300)
+        return info.get(filename, {}).get("hash")
+
     async def upload_loras(self, work: WorkflowInput, local_job_id: str):
         for file in loras_to_upload(work, self.models):
             try:
@@ -745,22 +744,10 @@ def find_model(model_list: Sequence[str], id: ResourceId):
 
 
 def _find_text_encoder_models(model_list: Sequence[str]):
-    kind = ResourceKind.text_encoder
-    tes = [
-        "clip_l",
-        "clip_g",
-        "t5",
-        "qwen",
-        "qwen_3_06b",
-        "qwen_3_4b",
-        "qwen_3_8b",
-        "qwen_3vl_4b",
-        "qwen_3vl_8b",
-        "ministral",
-    ]
-    return {
-        resource_id(kind, Arch.all, te): _find_model(model_list, kind, Arch.all, te) for te in tes
-    }
+    text_encoders = (
+        ResourceId.parse(r) for r in resources.search_paths if r.startswith("text_encoder-")
+    )
+    return {id.string: find_model(model_list, id) for id in text_encoders}
 
 
 def _find_control_models(model_list: Sequence[str]):
@@ -809,13 +796,13 @@ def _find_style_models(model_list: Sequence[str]):
 
 def _find_upscalers(model_list: Sequence[str]):
     kind = ResourceKind.upscaler
-    models = {
-        resource_id(kind, Arch.all, name): _find_model(model_list, kind, Arch.all, name)
-        for name in UpscalerName
-    }
-    default_id = resource_id(kind, Arch.all, UpscalerName.default)
-    if models[default_id] is None and len(model_list) > 0:
-        models[default_id] = models[resource_id(kind, Arch.all, UpscalerName.fast_4x)]
+    models = {}
+    for name in UpscalerName:
+        preferred = UpscalerName.fast_2x if name is UpscalerName.default else name
+        candidates = [m for m in model_list if preferred.value.lower() in m.lower()]
+        models[resource_id(kind, Arch.all, name)] = _find_model(
+            candidates or model_list, kind, Arch.all, name
+        )
     return models
 
 

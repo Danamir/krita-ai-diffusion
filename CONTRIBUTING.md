@@ -13,7 +13,7 @@ When you open a new issue, please attach the log files. Other useful information
 ## Translations (Localization)
 
 You can create or improve a translation for the plugin interface into your language.
-Language files are stored in the `ai_diffusion/langauge` folder. Each translation has its own
+Language files are stored in the `ai_diffusion/language` folder. Each translation has its own
 file, typically named using a language code (eg. `en.json` for English).
 If no file for your language exists, you can use the `new_language.json.template` file and
 rename it. It will show up in the plugin's language settings after a restart.
@@ -75,7 +75,7 @@ Type annotations should be used where types can't be inferred. Basic type checks
 
 The `Krita` module is special in that it is usually only available when running inside Krita. To make type checking work an interface file is located in `scripts/typeshed`.
 
-You can run `pyright` from the repository root to perform type checks on the entire codebase. This is also done by the CI.
+You can run `ty check` from the repository root to perform type checks on the entire codebase. This is also done by the CI. The paths to check and the additional type definitions in `scripts/typeshed` are configured in `pyproject.toml`.
 
 ### Debug
 
