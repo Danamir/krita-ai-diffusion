@@ -195,6 +195,10 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
     if arch is Arch.sd3:
         model = w.model_sampling_sd3(model)
 
+    if arch is Arch.qwen2:
+        model = w.qwen_image_21_cache(model)
+        model = w.model_sampling_aura_flow(model, shift=6.0)
+
     if checkpoint.v_prediction_zsnr:
         model = w.model_sampling_discrete(model, "v_prediction", zsnr=True)
 
