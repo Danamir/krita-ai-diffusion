@@ -374,8 +374,15 @@ class DocumentModel(QObject, ObservableProperties):
                 await self._connection.client.cancel(to_cancel)
             queue_mode = QueueMode.back
 
-        for i in range(count):
-            seed = sampling.seed + i * settings.batch_size
+        override = input.conditioning.sampling_override if input.conditioning else {}
+        batch_size = int(override.get("batch_size", settings.batch_size))
+        if kind is JobKind.diffusion and "batch" in override:
+            count = max(1, int(override["batch"]))  # replaces the "Batches" slider
+        seeds = [sampling.seed + i * batch_size for i in range(count)]
+        if kind is JobKind.diffusion and "seeds" in override:
+            seeds = override["seeds"]  # seed list from prompt replaces the job count
+
+        for i, seed in enumerate(seeds):
             params.seed = seed
             if i > 0:
                 input = replace(input, sampling=replace(sampling, seed=seed))
@@ -388,6 +395,7 @@ class DocumentModel(QObject, ObservableProperties):
                         params.inpaint_mode,
                         params.ref_layers,
                         loras=self.loras,
+                        apply_seed_override=False,  # seed is already derived from the override
                     )
                     input.conditioning = next_prompt.conditioning
                     params.metadata = params.metadata | next_prompt.metadata
@@ -595,11 +603,12 @@ class DocumentModel(QObject, ObservableProperties):
                 style = self.active_style
                 is_live = style_node.input("sampler_preset", "auto") == "live"
                 custom_input.models = style.get_models(client.models.checkpoints)
-                custom_input.sampling = workflow.sampling_from_style(style, 1.0, is_live)
-
                 cond = ConditioningInput(self.regions.positive, self.regions.negative)
                 arch = resolve_arch(style, client)
                 prepared = workflow.prepare_prompts(cond, style, seed, arch)
+                custom_input.sampling = workflow.sampling_from_style(
+                    style, 1.0, is_live, prepared.conditioning.sampling_override
+                )
                 custom_input.positive_evaluated = prepared.metadata["prompt_final"]
                 custom_input.negative_evaluated = prepared.metadata["negative_prompt_final"]
                 custom_input.models.loras = unique(

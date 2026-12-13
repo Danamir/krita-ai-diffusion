@@ -1,3 +1,5 @@
+import pytest
+
 from ai_diffusion.backend.api import LoraInput
 from ai_diffusion.files import File, FileCollection
 from ai_diffusion.image import Bounds
@@ -10,6 +12,7 @@ from ai_diffusion.text import (
     eval_wildcards,
     extract_layers,
     extract_loras,
+    extract_sampling_overrides,
     merge_prompt,
     replace_layers,
     select_on_cursor_pos,
@@ -401,3 +404,44 @@ class TestSelectOnCursorPos:
         assert select_on_cursor_pos("(foo:1.3), bar, baz", 1) == (0, 9)
         assert select_on_cursor_pos("foo, (bar:1.1), baz", 6) == (5, 14)
         assert select_on_cursor_pos("foo, (bar:1.1) <bar:baz:1.0>", 16) == (15, 28)
+
+
+@pytest.mark.parametrize(
+    "prompt,expected_prompt,expected",
+    [
+        (":steps=5\na cat", "a cat", {"steps": 5}),
+        ("a cat\n:cfg=2.5", "a cat", {"cfg": 2.5}),
+        ("a cat\n  :steps=10:cfg=1.0  \non a mat", "a cat\non a mat", {"steps": 10, "cfg": 1.0}),
+        ("a cat\n:steps=abc:cfg=3", "a cat", {"cfg": 3.0}),
+        ("a cat\n:foo=1:steps=4", "a cat", {"steps": 4}),
+        ("ratio 16:9, a cat", "ratio 16:9, a cat", {}),
+        ("a cat :steps=5", "a cat :steps=5", {}),
+        ("a cat\n:steps 12 :cfg 3.5", "a cat", {"steps": 12, "cfg": 3.5}),
+        ("a cat\n:step=8:seed 42", "a cat", {"steps": 8, "seed": 42}),
+        (":Steps 6\na cat", "a cat", {"steps": 6}),
+        (":3 cute\na cat", ":3 cute\na cat", {}),
+        (":steps a cat", ":steps a cat", {}),
+        ("a cat\n:seed=42,50,69", "a cat", {"seed": 42, "seeds": [42, 50, 69]}),
+        ("a cat\n:batch-size 2:seed=7", "a cat", {"batch_size": 2, "seed": 7}),
+        ("a cat\n:seed=4,x", "a cat", {}),
+        ("a cat\n:seed=42-45", "a cat", {"seed": 42, "seeds": [42, 43, 44, 45]}),
+        ("a cat\n:seed 1,5-7", "a cat", {"seed": 1, "seeds": [1, 5, 6, 7]}),
+        ("a cat\n:seed=45-42", "a cat", {}),
+        ("a cat\n:seed=4-x", "a cat", {}),
+        ("a cat\n:batch=3:batch-size 1", "a cat", {"batch": 3, "batch_size": 1}),
+        ("a cat\n:batches=3", "a cat", {}),  # old name, now unknown
+        ("a cat\n<lora:turbo>:steps=6:cfg=1.0", "a cat\n<lora:turbo>", {"steps": 6, "cfg": 1.0}),
+        (
+            "<lora:my lora:0.5> :steps 4 <lora:b>\na cat",
+            "<lora:my lora:0.5> <lora:b>\na cat",
+            {"steps": 4},
+        ),
+        (":steps=6<lora:turbo>\na cat", "<lora:turbo>\na cat", {"steps": 6}),
+        ("<lora:turbo> <lora:b>\na cat", "<lora:turbo> <lora:b>\na cat", {}),
+        ("<lora:turbo> a cat :steps=6", "<lora:turbo> a cat :steps=6", {}),
+    ],
+)
+def test_extract_sampling_overrides(prompt, expected_prompt, expected):
+    result, overrides = extract_sampling_overrides(prompt)
+    assert result == expected_prompt
+    assert overrides == expected
