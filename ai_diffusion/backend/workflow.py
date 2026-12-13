@@ -85,7 +85,26 @@ def sampling_from_style(
     return result
 
 
+def apply_strength_increase(
+    strength: float, steps: int, min_steps: int = 0, steps_increase: tuple[int, ...] = (0, 1)
+):
+    """Try a few extra steps and keep the step pair whose real strength is closest to the request."""
+    candidates: list[tuple[float, int, int]] = []
+    for i in steps_increase:
+        total = steps + i
+        start = round(total * (1 - strength))
+        if min_steps and total - start < min_steps:
+            total = min(math.floor(min_steps / strength) + i, steps + steps_increase[-1])
+            start = total - min_steps
+        candidates.append((abs((total - start) / total - strength), total, start))
+    _, steps, start_at_step = min(candidates, key=lambda c: c[0])
+    return steps, start_at_step
+
+
 def apply_strength(strength: float, steps: int, min_steps: int = 0):
+    if steps <= 10:
+        return apply_strength_increase(strength, steps, min_steps, steps_increase=(0, 1, 2))
+
     start_at_step = round(steps * (1 - strength))
 
     if min_steps and steps - start_at_step < min_steps:
