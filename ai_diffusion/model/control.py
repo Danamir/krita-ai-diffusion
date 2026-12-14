@@ -297,6 +297,16 @@ class ControlLayer(QObject, ObservableProperties):
                         self._error_text_short = _("Not supported")
                     is_supported = False
 
+            if is_supported and models.arch is Arch.krea2 and self.mode.is_ip_adapter:
+                if not self._model.is_editing:
+                    self.error_text = _("Krea 2 supports reference layers in edit mode only")
+                    self._error_text_short = _("Edit mode only")
+                    is_supported = False
+                elif self._has_previous_reference():
+                    self.error_text = _("Krea 2 edit supports only one reference layer")
+                    self._error_text_short = _("One reference only")
+                    is_supported = False
+
             if self._index >= client.features.max_control_layers:
                 self.error_text = _("Too many control layers")
                 self._error_text_short = ""
@@ -304,6 +314,12 @@ class ControlLayer(QObject, ObservableProperties):
 
         self.is_supported = is_supported
         self.can_generate = is_supported and self.mode.has_preprocessor
+
+    def _has_previous_reference(self):
+        control_list = getattr(self._model, "control", None)
+        controls = control_list.all if control_list is not None else []
+        previous = (c for c in controls if c is not self and c.index < self.index)
+        return any(c.mode.is_ip_adapter for c in previous)
 
     def _update_is_pose_vector(self):
         self.is_pose_vector = self.mode is ControlMode.pose and self.layer.type is LayerType.vector
