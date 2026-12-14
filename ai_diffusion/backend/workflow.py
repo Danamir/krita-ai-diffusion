@@ -486,7 +486,8 @@ class Conditioning:
 
     @staticmethod
     def from_input(i: ConditioningInput, sampling: SamplingInput | None):
-        has_negative = sampling and sampling.cfg_scale > 1
+        first_pass_cfg = sampling.first_pass.cfg_scale if sampling and sampling.first_pass else 0
+        has_negative = sampling and max(sampling.cfg_scale, first_pass_cfg) > 1
         return Conditioning(
             TextPrompt(i.positive, i.language),
             TextPrompt(i.negative, i.language) if has_negative else None,
