@@ -1854,6 +1854,74 @@ def prepare_create_control_image(
     return i
 
 
+class AnalyzeEncoder(NamedTuple):
+    file: str
+    type: str  # CLIPLoader type
+    thinking: bool
+    is_extra: bool  # loaded in addition to the text encoder of the model
+
+
+_analyze_extra_encoder = "qwen3-vl-4b-instruct-abliterated-fp8-scaled"
+
+
+def analyze_image_encoder(arch: Arch, models: ClientModels):
+    """Vision-language text encoder used to describe images, None if there is none available."""
+    te = models.for_arch(arch).text_encoder
+    # thinking=False adds an empty <think> block, which Qwen3-VL Instruct models aren't trained on,
+    # the 4B model then often starts its reply with a new "assistant" turn.
+    if arch is Arch.qwen2 and (name := te.find("qwen_3vl_8b")):
+        return AnalyzeEncoder(name, "qwen_image", True, False)
+    if arch is Arch.krea2 and (name := te.find("qwen_3vl_4b")):
+        return AnalyzeEncoder(name, "krea2", True, False)
+    # The text encoder of other models can't describe images, load a Qwen3-VL 4B instead
+    clip_files = models.node_inputs.options("CLIPLoader", "clip_name")
+    name = next((f for f in clip_files if _analyze_extra_encoder in f.lower()), None)
+    name = name or models.for_arch(Arch.all).text_encoder.find("qwen_3vl_4b")
+    if name:
+        return AnalyzeEncoder(name, "krea2", True, True)
+    if arch is Arch.moss and (name := te.find("qwen_35_9b")):
+        # MOSSImageCLIPLoader can't generate text, the native loader can.
+        # Qwen3.5 is a hybrid model, thinking=False gives its standard no-reasoning template.
+        is_extra = "MOSSImageCLIPLoader" in models.node_inputs
+        return AnalyzeEncoder(name, "moss_image", False, is_extra)
+    return None
+
+
+def analyze_image(
+    w: ComfyWorkflow, images: ImageInput, arch: Arch, prompt: str, seed: int, models: ClientModels
+):
+    encoder = analyze_image_encoder(arch, models)
+    if encoder is None:
+        raise RuntimeError(_("No vision-language text encoder found to analyze the image"))
+    clip = w.load_clip(encoder.file, encoder.type)
+    image = w.load_image(ensure(images.initial_image))
+    if images.hires_mask:
+        # White reads as blank paper to VL models, other fills get described as a border or frame
+        white = w.empty_image(images.extent.input, 0xFFFFFF)
+        image = w.composite_image_masked(image, white, w.load_mask(images.hires_mask))
+    text = w.text_generate(clip, prompt, image, seed, thinking=encoder.thinking)
+    w.preview_text(text)
+    return w
+
+
+def prepare_analyze_image(
+    image: Image, arch: Arch, prompt: str, mask: Mask | None = None, max_pixels=1024 * 1024
+):
+    extent = image.extent
+    if extent.pixel_count > max_pixels:
+        extent = extent.scale_to_pixel_count(max_pixels)
+        image = Image.scale(image, extent)
+    i = WorkflowInput(WorkflowKind.analyze_image)
+    i.images = ImageInput(ExtentInput(extent, extent, extent, extent), image)
+    if mask is not None and not mask.is_opaque:
+        i.images.hires_mask = Image.scale(mask.to_image(), extent)
+        prompt += " Do not describe image borders, frames or empty areas."
+    i.models = CheckpointInput("", arch)
+    i.sampling = SamplingInput("", "", 1, 1, seed=generate_seed())  # ignored apart from seed
+    i.text_prompt = prompt
+    return i
+
+
 def create(i: WorkflowInput, models: ClientModels, comfy_mode=ComfyRunMode.server) -> ComfyWorkflow:
     """
     Takes a WorkflowInput object and creates the corresponding ComfyUI workflow prompt.
@@ -1928,6 +1996,15 @@ def create(i: WorkflowInput, models: ClientModels, comfy_mode=ComfyRunMode.serve
             extent=ScaledExtent.from_input(i.extent),
             bounds=i.inpaint.target_bounds if i.inpaint else None,
             seed=i.sampling.seed if i.sampling else -1,
+        )
+    elif i.kind is WorkflowKind.analyze_image:
+        return analyze_image(
+            workflow,
+            ensure(i.images),
+            ensure(i.models).version,
+            i.text_prompt,
+            ensure(i.sampling).seed,
+            models,
         )
     elif i.kind is WorkflowKind.custom:
         seed = ensure(i.sampling).seed

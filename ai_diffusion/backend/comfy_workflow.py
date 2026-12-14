@@ -574,6 +574,40 @@ class ComfyWorkflow:
     def load_moss_clip(self, clip_name: str):
         return self.add_cached("MOSSImageCLIPLoader", 1, clip_name=clip_name, device="default")
 
+    def text_generate(
+        self,
+        clip: Output,
+        prompt: str,
+        image: Output,
+        seed: int,
+        max_length=512,
+        temperature=0.3,
+        thinking=False,
+    ):
+        sampling = {
+            "sampling_mode": "on",
+            "sampling_mode.temperature": temperature,
+            "sampling_mode.top_k": 64,
+            "sampling_mode.top_p": 0.95,
+            "sampling_mode.min_p": 0.05,
+            "sampling_mode.repetition_penalty": 1.05,
+            "sampling_mode.seed": seed,
+        }
+        return self.add(
+            "TextGenerate",
+            1,
+            clip=clip,
+            prompt=prompt,
+            image=image,
+            max_length=max_length,
+            thinking=thinking,
+            use_default_template=True,
+            **sampling,
+        )
+
+    def preview_text(self, text: Output):
+        return self.add("PreviewAny", 1, source=text)
+
     def load_clip(self, clip_name: str, type: str):
         node = "CLIPLoader"
         if clip_name.endswith(".gguf"):

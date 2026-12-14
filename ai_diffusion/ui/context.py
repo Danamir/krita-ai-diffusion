@@ -18,7 +18,9 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QAction,
     QColor,
+    QGuiApplication,
     QImage,
     QLinearGradient,
     QMouseEvent,
@@ -26,15 +28,20 @@ from PyQt6.QtGui import (
     QPaintEvent,
     QPen,
     QPixmap,
+    QTextCursor,
 )
 from PyQt6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QRadioButton,
     QSizePolicy,
+    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -46,9 +53,12 @@ from ..model.model import DocumentModel, MaskSource
 from ..model.properties import Binding
 from ..model.root import root
 from ..settings import settings
+from ..text import pattern_lora
 from ..util import client_logger as log
 from ..util import is_one
 from . import theme
+from .settings_widgets import WarningIcon
+from .widget import TextPromptWidget
 
 _noise_preview: QPixmap | None = None
 
@@ -155,10 +165,31 @@ class ContextPopup(QFrame):
             target_layout.addWidget(button)
         self.target_group.idClicked.connect(owner._set_mask_source)
 
+        self.analyze_button = QToolButton(self)
+        self.analyze_button.setIcon(theme.icon("image-analyze"))
+        self.analyze_button.setText(_("Analyze Image"))
+        self.analyze_button.setToolTip(
+            _("Describe the canvas or selection, replacing the selected prompt text")
+            + "\n"
+            + _("or copying the description to the clipboard")
+        )
+        self.analyze_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.analyze_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.analyze_button.setMenu(self._create_analyze_menu())
+        self.analyze_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.analyze_warning = WarningIcon(self)
+        analyze_layout = QHBoxLayout()
+        analyze_layout.setContentsMargins(0, 0, 0, 0)
+        analyze_layout.addWidget(self.analyze_button, 1)
+        analyze_layout.addWidget(self.analyze_warning)
+        self.analyze_line = theme.horizontal_line(self)
+
         controls_widget = QWidget(self)
         controls_widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         controls = QVBoxLayout(controls_widget)
         controls.setContentsMargins(0, 0, 0, 0)
+        controls.addLayout(analyze_layout)
+        controls.addWidget(self.analyze_line)
         controls.addWidget(QLabel(_("Context"), self))
         controls.addWidget(self.context_combo)
         controls.addWidget(self.padding.widget())
@@ -198,8 +229,38 @@ class ContextPopup(QFrame):
         if not self._syncing:
             self.owner._set_setting(name, value)
 
+    def _create_analyze_menu(self):
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        for text, instruction in _analyze_instructions:
+            action = QAction(text, menu)
+            action.setToolTip(instruction or _("Instruction from Settings > Diffusion"))
+            action.triggered.connect(lambda _checked, i=instruction: self._analyze(i))
+            menu.addAction(action)
+        return menu
+
+    def _analyze(self, instruction: str | None):
+        self.hide()
+        self.owner.analyze_image(instruction)
+
+    def _sync_analyze(self):
+        encoder = self.owner.model.analyze_image_encoder
+        for widget in (self.analyze_button, self.analyze_line):
+            widget.setVisible(encoder is not None)
+        if encoder is not None and encoder.is_extra:
+            name = encoder.file.replace("\\", "/").rsplit("/", 1)[-1]
+            self.analyze_warning.show_message(
+                _("The text encoder of this model can't describe images.")
+                + "\n"
+                + _("Another model is loaded in VRAM to analyze the image:")
+                + f"\n{name}"
+            )
+        else:
+            self.analyze_warning.hide()
+
     def sync(self):
         owner = self.owner
+        self._sync_analyze()
         owner._update_context_layers(self.context_combo)
         context = owner.model.inpaint.context
         data = (
@@ -299,6 +360,11 @@ class ContextWidget(ContextPreview):
         self._refresh_pending = False
         self._ignores_canvas = False
         self._has_mask = False
+        # Prompt selection when the context widget got focus, and for the running analysis
+        self._prompt_selection: tuple[QTextCursor, str] | None = None
+        self._analyze_target: tuple[QTextCursor, str] | None = None
+        if app := cast(QApplication | None, QApplication.instance()):
+            app.focusChanged.connect(self._focus_changed)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self.refresh)
@@ -332,6 +398,7 @@ class ContextWidget(ContextPreview):
             model.document.selection_bounds_changed.connect(self._selection_update_requested),
             model.regions.active_changed.connect(self._target_changed),
             model.regions.active_layer_changed.connect(self._target_changed),
+            model.image_analyzed.connect(self._apply_image_description),
         ]
         self.refresh()
 
@@ -459,6 +526,32 @@ class ContextWidget(ContextPreview):
         pos.setX(min(pos.x(), screen.right() - self._popup.width()))
         self._popup.move(pos)
         self._popup.show()
+
+    def _focus_changed(self, old: QWidget | None, new: QWidget | None):
+        if new is self:  # the prompt keeps its selection, remember it to replace it later
+            self._prompt_selection = None
+            if isinstance(old, TextPromptWidget) and old.textCursor().hasSelection():
+                cursor = old.textCursor()
+                self._prompt_selection = (cursor, cursor.selectedText())
+
+    def analyze_image(self, instruction: str | None):
+        self._analyze_target = self._prompt_selection
+        self.model.analyze_image(instruction)
+
+    def _apply_image_description(self, text: str):
+        pos = self.mapToGlobal(self.rect().bottomLeft())
+        target, self._analyze_target = self._analyze_target, None
+        if target:
+            # The cursor follows edits made meanwhile, only replace if the selection is unchanged
+            cursor, selected = target
+            if not cursor.isNull() and cursor.selectedText() == selected:
+                loras = [m.group(0) for m in pattern_lora.finditer(selected)]
+                cursor.insertText(" ".join([text, *loras]))
+                QToolTip.showText(pos, _("Image description inserted in prompt"), self)
+                return
+        if clipboard := QGuiApplication.clipboard():
+            clipboard.setText(text)
+            QToolTip.showText(pos, _("Image description copied to clipboard"), self)
 
     def _set_context(self):
         if self._popup is None:
@@ -633,3 +726,21 @@ def _masked_color(mask: Image, color: QColor, invert=False):
     painter.drawImage(0, 0, alpha)
     painter.end()
     return overlay
+
+
+# (menu text, instruction) - None uses the instruction from settings
+_analyze_instructions: list[tuple[str, str | None]] = [
+    (
+        _("Short caption"),
+        "In a few words, say what the main subject of this image is, as a short caption for a text-to-image prompt, for example 'a woman in a red coat holding an umbrella'. Mention only the subject itself, not the style, lighting, background or scene. Output only the caption, without a period.",
+    ),
+    (
+        _("Medium caption"),
+        "In one sentence, describe the main subject of this image as a caption for a text-to-image prompt, with its key visible details such as clothing, colors, pose and action, for example 'a young woman with short black hair in a long red coat and black boots, holding an open umbrella and walking forward'. Mention only the subject itself, not the art style, lighting, background or scene. Output only the caption, without a period.",
+    ),
+    (_("Description"), None),
+    (
+        _("Factual description"),
+        "Write a detailed text-to-image prompt that would recreate this image as faithfully as possible. Start with the medium and art style, then describe the main subjects (gender and age when apparent, physical appearance, clothing, pose, action and position in the frame), secondary elements, the environment, the composition and camera angle, the lighting and the dominant colors. Use factual visual language: no mood, atmosphere, emotions, story or subjective adjectives such as 'beautiful' or 'cozy'. Quote any visible text verbatim. Write natural sentences in a single paragraph, without labels or headings, and output only the prompt.",
+    ),
+]
