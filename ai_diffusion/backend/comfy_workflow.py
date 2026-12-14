@@ -11,6 +11,7 @@ from uuid import uuid4
 from ..image import Bounds, Extent, Image, ImageCollection
 from ..util import base_type_match, is_one
 from ..util import client_logger as log
+from .api import FirstPassInput
 from .resources import Arch, ControlMode
 
 
@@ -350,20 +351,38 @@ class ComfyWorkflow:
         cfg=7.0,
         seed=-1,
         extent: Extent | None = None,
+        first_pass: FirstPassInput | None = None,
     ):
         self.sample_count += steps - start_at_step
-
-        if arch.is_flux_like:
-            positive = self.flux_guidance(cond.positive, cfg if cfg > 1 else 3.5)
-            guider = self.basic_guider(model, positive)
-        elif is_one(cfg):
-            guider = self.basic_guider(model, cond.positive)
-        else:
-            guider = self.cfg_guider(model, cond, cfg)
+        guider = self._guider(model, cond, cfg, arch)
 
         sigmas = self.scheduler_sigmas(model, scheduler, steps, arch, extent)
         if start_at_step > 0:
             _, sigmas = self.split_sigmas(sigmas, start_at_step)
+
+        remaining = steps - start_at_step
+        if first_pass is not None and remaining > 1:
+            first_cfg = first_pass.cfg_scale or cfg
+            first_steps = first_pass.steps or max(2, round(remaining * first_pass.ratio))
+            first_sigmas, sigmas = self.split_sigmas(sigmas, min(first_steps, remaining - 1))
+            latent_image = self.add(
+                "SamplerCustomAdvanced",
+                output_count=2,
+                noise=self.random_noise(seed),
+                guider=self._guider(model, cond, first_cfg, arch) if first_cfg != cfg else guider,
+                sampler=self.sampler_select(first_pass.sampler or sampler),
+                sigmas=first_sigmas,
+                latent_image=latent_image,
+            )[0]  # keep the leftover noise for the second pass
+            return self.add(
+                "SamplerCustomAdvanced",
+                output_count=2,
+                noise=self.add_cached("DisableNoise", 1),
+                guider=guider,
+                sampler=self.sampler_select(sampler),
+                sigmas=sigmas,
+                latent_image=latent_image,
+            )[1]
 
         return self.add(
             "SamplerCustomAdvanced",
@@ -374,6 +393,15 @@ class ComfyWorkflow:
             sigmas=sigmas,
             latent_image=latent_image,
         )[1]
+
+    def _guider(self, model: Output, cond: ConditioningOutput, cfg: float, arch: Arch):
+        if arch.is_flux_like:
+            positive = self.flux_guidance(cond.positive, cfg if cfg > 1 else 3.5)
+            return self.basic_guider(model, positive)
+        elif is_one(cfg):
+            return self.basic_guider(model, cond.positive)
+        else:
+            return self.cfg_guider(model, cond, cfg)
 
     def scheduler_sigmas(
         self,

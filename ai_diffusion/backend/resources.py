@@ -204,6 +204,19 @@ class Arch(Enum):
         return self is Arch.qwen2
 
     @property
+    def supports_first_pass(self):  # see style "first_pass"
+        return self in [
+            Arch.sd15,
+            Arch.sdxl,
+            Arch.illu,
+            Arch.illu_v,
+            Arch.zimage,
+            Arch.flux2_4b,
+            Arch.flux2_9b,
+            Arch.qwen2,
+        ]
+
+    @property
     def is_edit(self):  # edit models make changes to input images
         return self in [Arch.flux_k, Arch.qwen_e, Arch.qwen_e_p]
 

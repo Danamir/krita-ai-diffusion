@@ -106,6 +106,12 @@ class StyleSettings:
         _("Value which indicates how closely image generation follows the text prompt"),
     )
 
+    first_pass = Setting(
+        _("Two Pass Rendering"),
+        {},
+        _("Sample the first steps with another sampler or CFG, leave empty for a single pass"),
+    )
+
     live_sampler = Setting(_("Sampler"), "Realtime - Hyper", sampler.desc)
     live_sampler_steps = Setting(_("Sampler Steps"), 6, sampler_steps.desc)
     live_cfg_scale = Setting(_("Guidance Strength (CFG Scale)"), 1.8, cfg_scale.desc)
@@ -129,6 +135,7 @@ class Style(QObject):
     sampler: str = StyleSettings.sampler.default
     sampler_steps: int = StyleSettings.sampler_steps.default
     cfg_scale: float = StyleSettings.cfg_scale.default
+    first_pass: dict[str, Any] = StyleSettings.first_pass.default
     live_sampler: str = StyleSettings.live_sampler.default
     live_sampler_steps: int = StyleSettings.live_sampler_steps.default
     live_cfg_scale: float = StyleSettings.live_cfg_scale.default
@@ -165,6 +172,7 @@ class Style(QObject):
                         or (isinstance(setting.default, Enum) != isinstance(value, Enum))
                         or (isinstance(setting.default, str) != isinstance(value, str))
                         or (isinstance(setting.default, numtype) != isinstance(value, numtype))
+                        or (isinstance(setting.default, dict) != isinstance(value, dict))
                     ):
                         log.warning(f"Style {filepath} has invalid value for {name}: {value}")
                         value = setting.default

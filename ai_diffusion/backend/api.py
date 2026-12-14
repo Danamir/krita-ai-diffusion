@@ -68,6 +68,16 @@ class CheckpointInput:
 
 
 @dataclass
+class FirstPassInput:
+    """First steps sampled with another sampler or CFG, before the main sampler takes over."""
+
+    sampler: str = ""  # empty: main sampler
+    cfg_scale: float = 0.0  # 0: main CFG
+    steps: int = 0  # number of first pass steps, 0: use ratio
+    ratio: float = 0.6  # share of the steps to sample, if steps is 0
+
+
+@dataclass
 class SamplingInput:
     sampler: str
     scheduler: str
@@ -75,6 +85,7 @@ class SamplingInput:
     total_steps: int
     start_step: int = 0
     seed: int = 0
+    first_pass: FirstPassInput | None = None
 
     @property
     def actual_steps(self):

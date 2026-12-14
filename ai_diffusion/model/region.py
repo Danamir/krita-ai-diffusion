@@ -390,9 +390,12 @@ class RootRegion(QObject, ObservableProperties):
         self._update_negative_enabled()
 
     def _update_negative_enabled(self):
-        supported = self._model.arch.supports_cfg
-        self.negative_enabled = supported and self._model.active_style.cfg_scale > 1
-        self.negative_enabled_live = supported and self._model.active_style.live_cfg_scale > 1
+        arch, style = self._model.arch, self._model.active_style
+        supported = arch.supports_cfg
+        cfg = max(style.cfg_scale, workflow.first_pass_cfg(style, arch))
+        live_cfg = max(style.live_cfg_scale, workflow.first_pass_cfg(style, arch, is_live=True))
+        self.negative_enabled = supported and cfg > 1
+        self.negative_enabled_live = supported and live_cfg > 1
 
     def _add(self, layer: Layer):
         region = Region(self)

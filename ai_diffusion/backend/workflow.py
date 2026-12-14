@@ -29,6 +29,7 @@ from .api import (
     CustomWorkflowInput,
     ExtentInput,
     FillMode,
+    FirstPassInput,
     ImageInput,
     InpaintMode,
     InpaintParams,
@@ -79,10 +80,43 @@ def sampling_from_style(
         scheduler=preset.scheduler,
         cfg_scale=cfg or preset.cfg,
         total_steps=max_steps,
+        first_pass=None if is_live else first_pass_from_style(style),
     )
     if strength < 1.0:
         result.total_steps, result.start_step = apply_strength(strength, max_steps, min_steps)
     return result
+
+
+def first_pass_from_style(style: Style):
+    """Optional first pass of the style, eg. `"first_pass": {"sampler": "dpmpp_sde", "cfg": 4.0,
+    "steps": 2}`. Without steps, `ratio` of the steps are sampled. Not used in live mode."""
+    first_pass = style.first_pass
+    if not first_pass:
+        return None
+    return FirstPassInput(
+        sampler=str(first_pass.get("sampler", "")),
+        cfg_scale=float(first_pass.get("cfg", 0.0)),
+        steps=int(first_pass.get("steps", 0)),
+        ratio=float(first_pass.get("ratio", 0.6)),
+    )
+
+
+def first_pass_cfg(style: Style, arch: Arch, is_live=False):
+    """CFG of the style first pass, 0 if there is none."""
+    if is_live or not arch.supports_first_pass:
+        return 0.0
+    return float(style.first_pass.get("cfg", 0.0))
+
+
+def _supports_first_pass(kind: WorkflowKind, arch: Arch):
+    if not arch.supports_first_pass:
+        return False
+    if arch.is_sdxl_like:
+        kinds = (WorkflowKind.generate, WorkflowKind.inpaint, WorkflowKind.refine)
+        return kind in kinds or kind is WorkflowKind.refine_region
+    if arch is Arch.qwen2:
+        return kind in (WorkflowKind.generate, WorkflowKind.refine)
+    return kind is WorkflowKind.generate
 
 
 def apply_strength_increase(
@@ -136,8 +170,10 @@ def _sampler_params(sampling: SamplingInput, extent: Extent, strength: float | N
         "seed": sampling.seed,
         "extent": extent,
     }
-    if strength is not None:
+    if strength is not None:  # second pass at lower strength (upscale), no first pass
         params["steps"], params["start_at_step"] = apply_strength(strength, sampling.total_steps)
+    else:
+        params["first_pass"] = sampling.first_pass
     return params
 
 
@@ -1638,6 +1674,7 @@ def prepare_prompts(
         meta["prompt_final"] = merge_prompt(cond.positive, cond.style, cond.language)
 
     cfg = overrides.get("cfg", style.live_cfg_scale if is_live else style.cfg_scale)
+    cfg = max(cfg, first_pass_cfg(style, arch, is_live))  # first pass may use the negative
     if math.isclose(cfg, 1.0):
         cond.negative = ""  # CFG 1 does not use negative prompt
     else:
@@ -1700,6 +1737,8 @@ def prepare(
     i.models.dynamic_caching = perf.dynamic_caching
     i.models.tiled_vae = perf.tiled_vae
     arch = i.models.version = resolve_arch(style, models)
+    if not _supports_first_pass(kind, arch):
+        i.sampling.first_pass = None
 
     _check_server_has_models(i.models, i.conditioning.regions, models, files, style.name)
     _check_inpaint_model(inpaint, arch, models)

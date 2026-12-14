@@ -30,6 +30,7 @@ from .lora import LoraList
 from .settings_widgets import (
     ComboBoxSetting,
     ExpanderButton,
+    JsonEditSetting,
     LineEditSetting,
     SettingsTab,
     SettingWidget,
@@ -293,6 +294,9 @@ class StylePresets(SettingsTab):
 
         add("style_prompt", LineEditSetting(StyleSettings.style_prompt, self))
         add("negative_prompt", LineEditSetting(StyleSettings.negative_prompt, self))
+        first_pass_example = '{"sampler": "dpmpp_sde", "cfg": 4.0, "steps": 2}  or  {"ratio": 0.6}'
+        first_pass = JsonEditSetting(StyleSettings.first_pass, placeholder=first_pass_example)
+        add("first_pass", first_pass)
 
         sdesc = _("Configure sampler type, steps and CFG to tweak the quality of generated images.")
         add_header(self._layout, Setting(_("Sampler Settings"), "", sdesc))

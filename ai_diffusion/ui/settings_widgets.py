@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from enum import Enum
 from typing import Any
 
@@ -406,6 +407,64 @@ class LineEditSetting(SettingWidgetBase):
     @value.setter
     def value(self, v):
         self._edit.setText(v)
+
+
+class JsonEditSetting(SettingWidgetBase):
+    """Single-line JSON object editor. Changes are reported when editing is finished, the value is
+    None while the text isn't a valid JSON object (an empty text is an empty object)."""
+
+    value_changed = pyqtSignal()
+
+    def __init__(self, setting: Setting, placeholder="", parent=None):
+        super().__init__(parent)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(layout)
+        add_header(layout, setting)
+
+        self._edit = QLineEdit(self)
+        self._edit.setPlaceholderText(placeholder)
+        self._edit.textChanged.connect(self._update_error)
+        self._edit.editingFinished.connect(self._finish_editing)
+        layout.addWidget(self._edit)
+        self._widget = self._edit
+
+        self._error = QLabel(self)
+        self._error.setStyleSheet("font-style: italic; color: #f04040;")
+        self._error.setVisible(False)
+        layout.addWidget(self._error)
+
+    def _finish_editing(self):
+        if self._edit.isModified():
+            self._edit.setModified(False)
+            self.value_changed.emit()
+
+    def _parse(self):
+        text = self._edit.text().strip()
+        if not text:
+            return {}, ""
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as e:
+            return None, _("Invalid JSON") + f": {e.msg} (column {e.colno})"
+        if not isinstance(value, dict):
+            return None, _("Expected a JSON object") + " {...}"
+        return value, ""
+
+    def _update_error(self):
+        _value, error = self._parse()
+        self._error.setText(error)
+        self._error.setVisible(bool(error))
+
+    @property
+    def value(self):
+        return self._parse()[0]
+
+    @value.setter
+    def value(self, v: dict | None):
+        self._edit.setText(json.dumps(v) if v else "")
+        self._edit.setModified(False)
 
 
 _default_switch_labels = (_("On"), _("Off"))
