@@ -828,8 +828,11 @@ def _find_upscalers(model_list: Sequence[str]):
     kind = ResourceKind.upscaler
     models = {}
     for name in UpscalerName:
-        preferred = UpscalerName.fast_2x if name is UpscalerName.default else name
-        candidates = [m for m in model_list if preferred.value.lower() in m.lower()]
+        preferred = [name.value]
+        if name is UpscalerName.default:  # first available in the search paths
+            preferred = resources.search_path(kind, Arch.all, name) or [UpscalerName.fast_2x.value]
+        matches = ([m for m in model_list if p.lower() in m.lower()] for p in preferred)
+        candidates = next((c for c in matches if c), [])
         models[resource_id(kind, Arch.all, name)] = _find_model(
             candidates or model_list, kind, Arch.all, name
         )
