@@ -124,6 +124,13 @@
         "minimum_steps": 4,
         "cfg": 1.0
     },
+    "MiniMax H3 - LCM": {
+        "sampler": "lcm",
+        "scheduler": "simple",
+        "steps": 4,
+        "minimum_steps": 2,
+        "cfg": 1.0
+    },
     "Qwen 2.1 Turbo - Euler": {
         "sampler": "euler",
         "scheduler": "qwen21_turbo",

@@ -136,7 +136,11 @@ class ScaledExtent(NamedTuple):
 # Image resolution for diffusion should be divisible by this factor, either because it is the
 # required latent compression factor, or to avoid border artifacts with UNET models.
 def diffusion_multiple(arch: Arch):
-    return 32 if arch in (Arch.qwen2, Arch.ideogram46) else 16
+    return 32 if arch in (Arch.qwen2, Arch.ideogram46, Arch.minimax_h3) else 16
+
+
+# Models which only work above a minimum pixel count, whatever the aspect ratio
+_min_pixel_count_archs = (Arch.minimax_h3,)
 
 
 class CheckpointResolution(NamedTuple):
@@ -158,6 +162,7 @@ class CheckpointResolution(NamedTuple):
                 Arch.sd3: (512, 1536, 512**2, 1536**2),
                 Arch.krea2: (256, no_limit, 512**2, no_limit**2),
                 Arch.ideogram46: (768, no_limit, 1024**2, no_limit**2),  # made for ~2 MP
+                Arch.minimax_h3: (1024, no_limit, 2048**2, no_limit**2),  # works above 4 MP
             }
             default = (256, 2048, 512**2, 2048**2)
             if inpaint:
@@ -191,6 +196,7 @@ def prepare_diffusion_input(
     perf: PerformanceSettings,
     downscale=True,
     inpaint=False,
+    min_upscale=True,
 ):
     # Take settings into account to compute the desired resolution for diffusion.
     desired = apply_resolution_settings(extent, perf)
@@ -213,12 +219,17 @@ def prepare_diffusion_input(
         # and processing large images in subsequent steps.
         image = Image.scale(image, initial) if image else None
 
-    elif min_scale > 1 and all(x < min_size for x in desired):
+    elif (min_upscale and min_scale > 1) and (
+        all(x < min_size for x in desired) or arch in _min_pixel_count_archs
+    ):
         # Desired resolution is smaller than the minimum size. Do 1 pass at checkpoint resolution.
         input = extent
         scaled = desired * min_scale
+        extent_fits = all(x >= min_size and x <= max_size for x in extent)
+        if arch in _min_pixel_count_archs:
+            extent_fits = extent.pixel_count >= scaled.pixel_count
         # Avoid unnecessary scaling if too small resolution is caused by resolution multiplier
-        if all(x >= min_size and x <= max_size for x in extent):
+        if extent_fits:
             initial = desired = extent.multiple_of(mult)
         else:
             initial = desired = scaled.multiple_of(mult)
@@ -237,17 +248,30 @@ def prepare_diffusion_input(
 
 
 def prepare_extent(
-    extent: Extent, arch: Arch, style: Style, perf: PerformanceSettings, downscale=True
+    extent: Extent,
+    arch: Arch,
+    style: Style,
+    perf: PerformanceSettings,
+    downscale=True,
+    min_upscale=True,
 ):
-    scaled, _, batch = prepare_diffusion_input(extent, None, arch, style, perf, downscale)
+    scaled, _, batch = prepare_diffusion_input(
+        extent, None, arch, style, perf, downscale, min_upscale=min_upscale
+    )
     return ImageInput(scaled.as_input), batch
 
 
 def prepare_image(
-    image: Image, arch: Arch, style: Style, perf: PerformanceSettings, downscale=True, inpaint=False
+    image: Image,
+    arch: Arch,
+    style: Style,
+    perf: PerformanceSettings,
+    downscale=True,
+    inpaint=False,
+    min_upscale=True,
 ):
     scaled, out_image, batch = prepare_diffusion_input(
-        image.extent, image, arch, style, perf, downscale, inpaint
+        image.extent, image, arch, style, perf, downscale, inpaint, min_upscale
     )
     assert out_image is not None
     return ImageInput(scaled.as_input, out_image), batch

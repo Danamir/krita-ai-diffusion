@@ -102,6 +102,8 @@ def checkpoint_icon(arch: Arch, format: FileFormat | None = None, client: Client
         return icon("sd-version-moss")
     elif arch is Arch.ideogram46:
         return icon("sd-version-ideogram")
+    elif arch is Arch.minimax_h3:
+        return icon("sd-version-minimax")
     else:
         log.warning(f"Unresolved SD version {arch}, cannot fetch icon")
         return icon("warning")

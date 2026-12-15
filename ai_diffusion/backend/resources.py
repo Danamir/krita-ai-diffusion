@@ -95,6 +95,7 @@ class Arch(Enum):
     krea2 = "Krea 2"
     moss = "Moss"
     ideogram46 = "Ideogram 4.6"
+    minimax_h3 = "MiniMax H3 Image"
 
     auto = "Automatic"
     all = "All"
@@ -147,6 +148,10 @@ class Arch(Enum):
             string in {"unknown", "ideogram4"} and re.search(r"ideogram[-_ ]?4[._]?6", filename)
         ):
             return Arch.ideogram46
+        if string == "minimax-h3-image" or (
+            string == "unknown" and re.search(r"minimax[-_ ]?h3[-_ ]?image", filename)
+        ):
+            return Arch.minimax_h3
         return None
 
     @staticmethod
@@ -227,7 +232,7 @@ class Arch(Enum):
 
     @property
     def supports_edit(self):  # includes text-to-image models that can also edit
-        return self.is_edit or self.is_flux2 or self in [Arch.qwen2, Arch.krea2, Arch.ideogram46]
+        return self.is_edit or self.is_flux2 or self in [Arch.qwen2, Arch.krea2, Arch.ideogram46, Arch.minimax_h3]
 
     @property
     def is_sdxl_like(self):
@@ -279,6 +284,8 @@ class Arch(Enum):
                 return ["qwen_35_9b"]
             case Arch.ideogram46:
                 return ["qwen_3vl_8b"]
+            case Arch.minimax_h3:
+                return ["qwen_3vl_32b"]
             case _:
                 raise ValueError(f"Unsupported architecture: {self}")
 
@@ -305,6 +312,7 @@ class Arch(Enum):
             Arch.krea2,
             Arch.moss,
             Arch.ideogram46,
+            Arch.minimax_h3,
         ]
 
 
@@ -447,7 +455,7 @@ class ControlMode(Enum):
 
     def can_substitute_instruction(self, arch: Arch):
         """True if this control mode is covered by instruction-following edit models."""
-        if arch.is_flux2 or arch in [Arch.qwen2, Arch.krea2, Arch.ideogram46]:
+        if arch.is_flux2 or arch in [Arch.qwen2, Arch.krea2, Arch.ideogram46, Arch.minimax_h3]:
             return self in [
                 ControlMode.style,
                 ControlMode.composition,
@@ -853,6 +861,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "ministral"): ["ministral-3-3b", "ministral"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_4b"): ["qwen3vl_4b", "qwen_3vl_4b", "qwen3-vl-4b"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_8b"): ["qwen3vl_8b", "qwen_3vl_8b", "qwen3-vl-8b"],
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3vl_32b"): ["qwen3vl_32b", "qwen_3vl_32b", "qwen3-vl-32b"],
     resource_id(ResourceKind.text_encoder, Arch.all, "qwen_35_9b"): ["qwen35_9b", "qwen3.5_9b", "qwen3.5-9b", "qwen35-9b"],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
@@ -874,6 +883,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.vae, Arch.krea2, "default"): ["qwen_image"],
     resource_id(ResourceKind.vae, Arch.moss, "default"): ["flux2"],
     resource_id(ResourceKind.vae, Arch.ideogram46, "default"): ["flux2"],
+    resource_id(ResourceKind.vae, Arch.minimax_h3, "default"): ["minimax_h3_image_vae", "h3_image_vae"],
 }
 # fmt: on
 
@@ -917,6 +927,8 @@ required_resource_ids = {
     ResourceId(ResourceKind.vae, Arch.moss, "default"),
     ResourceId(ResourceKind.text_encoder, Arch.ideogram46, "qwen_3vl_8b"),
     ResourceId(ResourceKind.vae, Arch.ideogram46, "default"),
+    ResourceId(ResourceKind.text_encoder, Arch.minimax_h3, "qwen_3vl_32b"),
+    ResourceId(ResourceKind.vae, Arch.minimax_h3, "default"),
 }
 
 recommended_resource_ids = [

@@ -770,6 +770,20 @@ class ComfyWorkflow:
     def ideogram46_snapback(self, image: Output, reference: Output):
         return self.add("Ideogram46Snapback", 1, image=image, reference=reference, change_threshold=15.0, blur=8.0, feather=60.0, shade_match=True)  # fmt: skip
 
+    def minimax_h3_image_conditioning(
+        self,
+        clip: Output,
+        vae: Output,
+        prompt: str | Output,
+        extent: Extent | None,
+        images: list[Output],
+    ):
+        width, height = extent or (0, 0)  # 0: size of the first image, or 2048x2048
+        args = {"clip": clip, "vae": vae, "prompt": prompt, "width": width, "height": height}
+        for i, image in enumerate(images):
+            args[f"images.image_{i}"] = image
+        return self.add("MiniMaxH3ImageConditioning", 2, **args)
+
     def reference_latent(self, conditioning: Output, latent: Output):
         return self.add("ReferenceLatent", 1, conditioning=conditioning, latent=latent)
 

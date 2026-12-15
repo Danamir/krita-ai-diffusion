@@ -233,6 +233,8 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
                 clip = w.load_clip(te["qwen_35_9b"], type="moss_image")
             case Arch.ideogram46:
                 clip = w.load_clip(te["qwen_3vl_8b"], type="ideogram4")
+            case Arch.minimax_h3:
+                clip = w.load_clip(te["qwen_3vl_32b"], type="minimax")
             case _:
                 raise RuntimeError(f"No text encoder for model architecture {arch.name}")
 
@@ -660,6 +662,29 @@ def apply_krea2_edit(
     )
 
 
+def encode_minimax_h3(
+    w: ComfyWorkflow,
+    cond: Conditioning,
+    clip: Clip,
+    vae: Output,
+    images: list[Output],
+    extent: Extent | None,
+):
+    """Pictures go to the text encoder and as reference latents, the canvas first in edit mode.
+    Without any picture an empty one is added (unless `:option=no-empty-ref`), the model works better
+    in its edit mode. Returns the empty latent when there's no input image.
+    """
+    text = cond.positive.prepare(w, cond.style_prompt)
+    if not images and extent is not None and "no-empty-ref" not in cond.options:
+        images = [w.empty_image(extent.scale_to_pixel_count(1024**2).multiple_of(32))]
+    positive, latent = w.minimax_h3_image_conditioning(clip.model, vae, text, extent, images)
+    if cond.negative is not None and (text := cond.negative.prepare(w)):
+        negative, _ = w.minimax_h3_image_conditioning(clip.model, vae, text, extent, [])
+    else:
+        negative = w.conditioning_zero_out(positive)
+    return ConditioningOutput(positive, negative), latent
+
+
 def encode_prompt(
     w: ComfyWorkflow,
     cond: Conditioning,
@@ -668,9 +693,11 @@ def encode_prompt(
     regions: Output | None,
     image: Output | None = None,
     tiled_vae: bool = False,
+    extent: Extent | None = None,
 ):
     """Runs text and image encoder (VLM) to produce embeddings from prompt and reference images.
     Returns positive/negative conditioning, and sometimes the VAE-encoded `image` for reuse.
+    `extent` is the size of the generated image, used by models whose conditioning needs it.
     """
     arch = clip.arch
     ref_images = [image] if cond.edit_reference and image is not None else []
@@ -679,6 +706,9 @@ def encode_prompt(
     if len(cond.regions) <= 1 or all(len(r.loras) == 0 for r in cond.regions):
         if is_krea2_edit(cond, arch, image):
             return encode_krea2_edit(w, cond, clip, vae, ensure(image), tiled_vae)
+        elif arch is Arch.minimax_h3:
+            prompt, latent = encode_minimax_h3(w, cond, clip, vae, ref_images, extent)
+            return prompt, (latent if image is None else None)  # with an image, encode it instead
         elif arch is Arch.qwen2:
             positive = cond.positive.prepare(w, cond.style_prompt)
             negative = cond.negative.prepare(w) if cond.negative else ""
@@ -946,7 +976,10 @@ def scale_to_initial(
     if is_mask and extent.target != extent.initial:
         return w.scale_mask(image, extent.initial)
     elif not is_mask:
-        return scale(extent.input, extent.initial, extent.initial_scaling, w, image, models)
+        mode = extent.initial_scaling
+        if models.arch is Arch.minimax_h3 and Extent.ratio(extent.input, extent.initial) < 0.9:
+            mode = ScaleMode.upscale_fast  # input upscaled to the 4 MP minimum, keep it sharp
+        return scale(extent.input, extent.initial, mode, w, image, models)
     else:
         assert is_mask and extent.initial_scaling is ScaleMode.none
         return image
@@ -990,7 +1023,9 @@ def scale_refine_and_decode(
     upscale = w.scale_image(upscale, extent.desired)
     params = _sampler_params(sampling, extent.desired, strength=0.4)
 
-    prompt, new_latent = encode_prompt(w, cond, clip, vae, regions, upscale, tiled_vae)
+    prompt, new_latent = encode_prompt(
+        w, cond, clip, vae, regions, upscale, tiled_vae, extent.desired
+    )
     new_latent = new_latent or vae_encode(w, vae, upscale, tiled_vae)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.desired, vae, models)
     result = w.sampler_custom_advanced(model, prompt, new_latent, arch, **params)
@@ -1024,8 +1059,12 @@ def generate(
     model_orig = copy(model)
     model, regions = apply_attention_mask(w, model, cond, clip, extent.initial)
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
-    latent = w.empty_latent_image(extent.initial, models.arch, misc.batch_count)
-    prompt, _ = encode_prompt(w, cond, clip, vae, regions, None, checkpoint.tiled_vae)
+    tiled_vae = checkpoint.tiled_vae
+    prompt, latent = encode_prompt(w, cond, clip, vae, regions, None, tiled_vae, extent.initial)
+    if latent is not None:  # empty latent made by the conditioning node
+        latent = w.batch_latent(latent, misc.batch_count)
+    else:
+        latent = w.empty_latent_image(extent.initial, models.arch, misc.batch_count)
     model, prompt = apply_control(w, model, prompt, cond.all_control, extent.initial, vae, models)
     sample_params = _sampler_params(sampling, extent.initial)
     out_latent = w.sampler_custom_advanced(model, prompt, latent, models.arch, **sample_params)
@@ -1202,7 +1241,9 @@ def inpaint(
 
     model = apply_ip_adapter(w, model, cond_base.control, models)
     model = apply_regional_ip_adapter(w, model, cond_base.regions, extent.initial, models)
-    prompt, latent = encode_prompt(w, cond_base, clip, vae, regions, in_image, checkpoint.tiled_vae)
+    prompt, latent = encode_prompt(
+        w, cond_base, clip, vae, regions, in_image, checkpoint.tiled_vae, extent.initial
+    )
     source_latent = latent
     model, prompt = apply_control(
         w, model, prompt, cond_base.all_control, extent.initial, vae, models
@@ -1315,7 +1356,9 @@ def refine(
     model = apply_regional_ip_adapter(w, model, cond.regions, extent.initial, models)
     in_image = w.load_image(image, alpha=models.arch.supports_alpha)
     in_image = scale_to_initial(extent, w, in_image, models)
-    prompt, latent = encode_prompt(w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae)
+    prompt, latent = encode_prompt(
+        w, cond, clip, vae, regions, in_image, checkpoint.tiled_vae, extent.initial
+    )
     source_latent = latent
     latent = latent or vae_encode(w, vae, in_image, checkpoint.tiled_vae)
     latent_batch = w.batch_latent(latent, misc.batch_count)
@@ -1672,6 +1715,7 @@ _layer_replace = {
     Arch.qwen2: "<image{}>",
     Arch.krea2: "Image {}",
     Arch.ideogram46: "<Image {}>",
+    Arch.minimax_h3: "<Picture {}>",
 }
 _control_instructions = {
     ControlMode.style: "Apply the style from {}.",
@@ -1850,21 +1894,23 @@ def prepare(
     if face_weight > 0:
         i.models.loras.append(LoraInput(model_set.lora["face"], 0.65 * face_weight))
 
+    # `:option=no-upscale`: generate at canvas resolution even below the model minimum
+    min_upscale = "no-upscale" not in cond.sampling_override.get("options", [])
     if kind is WorkflowKind.generate:
         assert isinstance(canvas, Extent)
         i.images, i.batch_count = resolution.prepare_extent(
-            canvas, arch, ensure(style), perf, downscale=not is_live
+            canvas, arch, ensure(style), perf, downscale=not is_live, min_upscale=min_upscale
         )
         downscale_all_control_images(i.conditioning, canvas, i.images.extent.desired)
 
     elif kind is WorkflowKind.inpaint:
         assert isinstance(canvas, Image) and mask and inpaint and style
         i.images, _ = resolution.prepare_image(
-            canvas, arch, style, perf, inpaint=inpaint.use_inpaint_model
+            canvas, arch, style, perf, inpaint=inpaint.use_inpaint_model, min_upscale=min_upscale
         )
         i.images.hires_mask = mask.to_image(canvas.extent)
         upscale_extent, _ = resolution.prepare_extent(
-            mask.bounds.extent, arch, style, perf, downscale=False
+            mask.bounds.extent, arch, style, perf, downscale=False, min_upscale=min_upscale
         )
         i.inpaint = InpaintParams.clamped(inpaint)
         i.inpaint.use_reference = inpaint.use_reference and has_ip_adapter
@@ -1878,7 +1924,7 @@ def prepare(
     elif kind is WorkflowKind.refine:
         assert isinstance(canvas, Image) and style
         i.images, i.batch_count = resolution.prepare_image(
-            canvas, arch, style, perf, downscale=False
+            canvas, arch, style, perf, downscale=False, min_upscale=min_upscale
         )
         downscale_all_control_images(i.conditioning, canvas.extent, i.images.extent.desired)
 
@@ -1886,7 +1932,7 @@ def prepare(
         assert isinstance(canvas, Image) and mask and inpaint and style
         allow_2pass = strength >= 0.7
         i.images, i.batch_count = resolution.prepare_image(
-            canvas, arch, style, perf, downscale=allow_2pass
+            canvas, arch, style, perf, downscale=allow_2pass, min_upscale=min_upscale
         )
         i.images.hires_mask = mask.to_image(canvas.extent)
         i.inpaint = InpaintParams.clamped(inpaint)

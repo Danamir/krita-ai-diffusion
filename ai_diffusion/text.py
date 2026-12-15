@@ -131,7 +131,11 @@ _sampling_override_aliases = {"step": "steps"}
 # `:option=snapback` or `:options=a,b` switch on optional workflow features, stored in `options`.
 # TODO: `pe` (alias `magic`): prompt enhancer, e.g. Ideogram 4.6 magic prompt. Needs more nodes and
 # maybe generic model support, not implemented yet.
-_prompt_options = {"snapback"}  # Ideogram 4.6 edits: restore the pixels the edit did not change
+_prompt_options = {
+    "snapback",  # Ideogram 4.6 edits: restore the pixels the edit did not change
+    "no-empty-ref",  # MiniMax H3 Image: don't add an empty reference picture without input images
+    "no-upscale",  # don't upscale to the model's minimum resolution (MiniMax H3 Image: 4 MP)
+}
 _prompt_option_aliases: dict[str, str] = {}
 
 

@@ -59,6 +59,7 @@ def test_resource_ids_exist():
             Arch.krea2,
             Arch.moss,
             Arch.ideogram46,
+            Arch.minimax_h3,
         ):
             continue  # no model downloads yet
         model = res.find_resource(resource_id)
