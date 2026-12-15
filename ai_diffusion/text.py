@@ -128,6 +128,11 @@ pattern_sampling_override_lora = re.compile(_override_lora, re.IGNORECASE)
 pattern_sampling_override_item = re.compile(_override_item, re.IGNORECASE)
 _sampling_override_types = {"steps": int, "cfg": float, "seed": int, "batch_size": int, "batch": int}
 _sampling_override_aliases = {"step": "steps"}
+# `:option=snapback` or `:options=a,b` switch on optional workflow features, stored in `options`.
+# TODO: `pe` (alias `magic`): prompt enhancer, e.g. Ideogram 4.6 magic prompt. Needs more nodes and
+# maybe generic model support, not implemented yet.
+_prompt_options = {"snapback"}  # Ideogram 4.6 edits: restore the pixels the edit did not change
+_prompt_option_aliases: dict[str, str] = {}
 
 
 def _parse_seed_list(value: str) -> list[int]:
@@ -148,7 +153,7 @@ def extract_sampling_overrides(prompt: str) -> tuple[str, dict[str, Any]]:
     """Remove lines like `:steps=10:cfg=1.0` or `:steps 10 :cfg 1.0` from the prompt
     and return the parsed values. The line may also hold `<lora:...>` tags, which are kept.
     `:seed=42,50,69` or `:seed=42-45` sets `seed` to the first value and `seeds` to the full list
-    (one job per seed)."""
+    (one job per seed). `:option=snapback` or `:options=a,b` adds names to the `options` list."""
     overrides: dict[str, Any] = {}
 
     def replace(match: re.Match[str]):
@@ -159,7 +164,14 @@ def extract_sampling_overrides(prompt: str) -> tuple[str, dict[str, Any]]:
         for name, value in items:
             key = str(name).lower().replace("-", "_")
             key = _sampling_override_aliases.get(key) or key
-            if parse := _sampling_override_types.get(key):
+            if key in ("option", "options"):
+                for option in filter(None, value.lower().split(",")):
+                    option = _prompt_option_aliases.get(option, option)
+                    if option not in _prompt_options:
+                        log.warning(f"Unknown prompt option: {option}")
+                    elif option not in overrides.setdefault("options", []):
+                        overrides["options"].append(option)
+            elif parse := _sampling_override_types.get(key):
                 try:
                     if key == "seed" and ("," in value or "-" in value):
                         seeds = _parse_seed_list(value)

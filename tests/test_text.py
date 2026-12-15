@@ -440,6 +440,9 @@ class TestSelectOnCursorPos:
         (":steps=6<lora:turbo>\na cat", "<lora:turbo>\na cat", {"steps": 6}),
         ("<lora:turbo> <lora:b>\na cat", "<lora:turbo> <lora:b>\na cat", {}),
         ("<lora:turbo> a cat :steps=6", "<lora:turbo> a cat :steps=6", {}),
+        ("a cat\n:option=snapback", "a cat", {"options": ["snapback"]}),
+        ("a cat\n:options Snapback,foo:steps=4", "a cat", {"options": ["snapback"], "steps": 4}),
+        ("a cat\n:option=foo", "a cat", {}),
     ],
 )
 def test_extract_sampling_overrides(prompt, expected_prompt, expected):

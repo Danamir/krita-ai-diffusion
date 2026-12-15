@@ -462,6 +462,18 @@ class ComfyWorkflow:
                 width=extent.width,
                 height=extent.height,
             )
+        elif scheduler == "ideogram46":
+            extent = extent or Extent(1024, 1024)
+            return self.add(
+                "Ideogram4Scheduler",
+                output_count=1,
+                steps=steps,
+                width=max(256, extent.width),
+                height=max(256, extent.height),
+                mu=1.25,
+                std=2.25,
+                alpha=0.25,
+            )
         elif scheduler == "qwen21_turbo":
             # Distillation schedule fixed by the official Qwen Image 2.1 Turbo template.
             # The sigma list defines the 8 steps; the steps argument is ignored.
@@ -685,7 +697,7 @@ class ComfyWorkflow:
         w, h = extent.width, extent.height
         if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma, Arch.zimage):
             return self.add("EmptySD3LatentImage", 1, width=w, height=h, batch_size=batch_size)
-        if arch.is_flux2 or arch is Arch.ernie:
+        if arch.is_flux2 or arch in (Arch.ernie, Arch.ideogram46):
             return self.add("EmptyFlux2LatentImage", 1, width=w, height=h, batch_size=batch_size)
         else:
             return self.add("EmptyLatentImage", 1, width=w, height=h, batch_size=batch_size)
@@ -754,6 +766,9 @@ class ComfyWorkflow:
             pixels=pixels,
         )
         return ConditioningOutput(pos, neg), model
+
+    def ideogram46_snapback(self, image: Output, reference: Output):
+        return self.add("Ideogram46Snapback", 1, image=image, reference=reference, change_threshold=15.0, blur=8.0, feather=60.0, shade_match=True)  # fmt: skip
 
     def reference_latent(self, conditioning: Output, latent: Output):
         return self.add("ReferenceLatent", 1, conditioning=conditioning, latent=latent)

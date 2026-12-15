@@ -231,6 +231,8 @@ def load_checkpoint_with_lora(w: ComfyWorkflow, checkpoint: CheckpointInput, mod
                 clip = w.load_moss_clip(te["qwen_35_9b"])
             case Arch.moss:
                 clip = w.load_clip(te["qwen_35_9b"], type="moss_image")
+            case Arch.ideogram46:
+                clip = w.load_clip(te["qwen_3vl_8b"], type="ideogram4")
             case _:
                 raise RuntimeError(f"No text encoder for model architecture {arch.name}")
 
@@ -483,6 +485,7 @@ class Conditioning:
     regions: list[Region] = field(default_factory=list)
     style_prompt: str = ""
     edit_reference: bool = False
+    options: tuple[str, ...] = ()  # from ":option=" prompt lines
 
     @staticmethod
     def from_input(i: ConditioningInput, sampling: SamplingInput | None):
@@ -495,6 +498,7 @@ class Conditioning:
             [Region.from_input(r, idx, i.language) for idx, r in enumerate(i.regions)],
             i.style,
             i.edit_reference,
+            tuple(i.sampling_override.get("options", [])),
         )
 
     def copy(self):
@@ -505,6 +509,7 @@ class Conditioning:
             [r.copy() for r in self.regions],
             self.style_prompt,
             self.edit_reference,
+            self.options,
         )
 
     def downscale(self, original: Extent, target: Extent):
@@ -564,7 +569,7 @@ def apply_reference_conditioning(
         )
 
     match arch:
-        case Arch.flux2_4b | Arch.flux2_9b | Arch.qwen_e_p:
+        case Arch.flux2_4b | Arch.flux2_9b | Arch.qwen_e_p | Arch.ideogram46:
             if cond.edit_reference and input_image:
                 input_latent = vae_encode(w, vae, input_image, tiled_vae)
                 prompt = add_ref(prompt, input_latent)
@@ -1272,6 +1277,7 @@ def inpaint(
             desired_extent, desired_extent, desired_extent, target_bounds.extent
         )
         out_image = vae_decode(w, vae, out_latent, checkpoint.tiled_vae)
+        out_image = apply_snapback(w, out_image, in_image, cond_base, models.arch)
         out_image = w.color_match(out_image, in_image, inpaint_mask, misc.color_match)
         out_image = scale(
             extent.initial, extent.desired, extent.refinement_scaling, w, out_image, models
@@ -1284,6 +1290,13 @@ def inpaint(
     out_masked = w.apply_mask(out_image, compositing_mask)
     w.send_image(out_masked)
     return w
+
+
+def apply_snapback(w: ComfyWorkflow, image: Output, reference: Output, cond: Conditioning, arch: Arch):
+    """Ideogram 4.6 edits with `:option=snapback`: restore the pixels the edit did not change."""
+    if arch is Arch.ideogram46 and cond.edit_reference and "snapback" in cond.options:
+        return w.ideogram46_snapback(image, reference)
+    return image
 
 
 def refine(
@@ -1311,6 +1324,7 @@ def refine(
     sampler_params = _sampler_params(sampling, extent.desired)
     sampler = w.sampler_custom_advanced(model, prompt, latent_batch, models.arch, **sampler_params)
     out_image = vae_decode(w, vae, sampler, checkpoint.tiled_vae)
+    out_image = apply_snapback(w, out_image, in_image, cond, models.arch)
     out_image = w.nsfw_filter(out_image, sensitivity=misc.nsfw_filter)
     out_image = scale_to_target(extent, w, out_image, models)
     w.send_image(out_image)
@@ -1657,6 +1671,7 @@ _layer_replace = {
     Arch.qwen_e_p: "Picture {}",
     Arch.qwen2: "<image{}>",
     Arch.krea2: "Image {}",
+    Arch.ideogram46: "<Image {}>",
 }
 _control_instructions = {
     ControlMode.style: "Apply the style from {}.",
@@ -1955,6 +1970,8 @@ def analyze_image_encoder(arch: Arch, models: ClientModels):
     # the 4B model then often starts its reply with a new "assistant" turn.
     if arch is Arch.qwen2 and (name := te.find("qwen_3vl_8b")):
         return AnalyzeEncoder(name, "qwen_image", True, False)
+    if arch is Arch.ideogram46 and (name := te.find("qwen_3vl_8b")):
+        return AnalyzeEncoder(name, "ideogram4", True, False)
     if arch is Arch.krea2 and (name := te.find("qwen_3vl_4b")):
         return AnalyzeEncoder(name, "krea2", True, False)
     # The text encoder of other models can't describe images, load a Qwen3-VL 4B instead
